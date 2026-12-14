@@ -351,6 +351,10 @@ public final class SettingsActivity extends Activity {
             ui.switchRow(guest, getString(R.string.settings_camera), getString(R.string.settings_camera_detail),
                     prefs.getBoolean(CameraLink.ENABLED, true),
                     (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
+            ui.switchRow(guest, getString(R.string.settings_apple_experiment),
+                    getString(R.string.settings_apple_experiment_detail),
+                    prefs.getBoolean(GuestFiles.APPLE_ACCOUNT, false),
+                    (button, checked) -> prefs.edit().putBoolean(GuestFiles.APPLE_ACCOUNT, checked).apply());
             row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
         }
         g = group(null);

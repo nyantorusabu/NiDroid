@@ -17,6 +17,36 @@ import (
 // launchd.plist.orig on the next `fwprep data`.
 const launchdPruneVersion = "p1-2-v16\n"
 
+// appleAccountExperimental keeps the Apple Account daemons that launchdDisabledLabels names in
+// launchd's, for a root where the setting for it is on (`fwprep job -apple-experimental`, the
+// app's "Apple Account (experiment)"). No sign-in has been finished here: what iOS's akd asks
+// for is the SEP this device has not, so it stays an experiment, off unless it is asked for.
+var appleAccountExperimental bool
+
+// appleAccountLabels are what the experiment leaves running: the Apple Account and the setup
+// that makes one, the attestation it is verified with, and the push and CDP its identity is
+// confirmed through. The rest of the cluster (iCloud sync, the Store, Find My, Wallet) stays
+// off, as it is.
+var appleAccountLabels = map[string]bool{
+	"com.apple.appleaccountd": true,
+	"com.apple.appleidsetupd": true,
+	"com.apple.akd":           true,
+	"com.apple.cdpd":          true,
+	"com.apple.apsd":          true,
+	"com.apple.adid":          true,
+	"com.apple.devicecheckd":  true,
+}
+
+// launchdPruneStamp is what a prune leaves: the version of the lists it used, and the
+// experiment where it is on, so that a root pruned without it is pruned again when it is
+// turned on, and one pruned with it is pruned again when it is turned off.
+func launchdPruneStamp() string {
+	if appleAccountExperimental {
+		return launchdPruneVersion + "apple-account\n"
+	}
+	return launchdPruneVersion
+}
+
 // Daemons disabled in /private/var/db/com.apple.xpc.launchd/disabled.plist and removed
 // from /System/Library/xpc/launchd.plist. Covers hardware drivers absent on Android,
 // Apple Watch/Vision companion services, always-crashing daemons, background telemetry /
@@ -425,7 +455,7 @@ func pruneLaunchdCache(root string) error {
 	var raw []byte
 	var doc map[string]any
 	if origErr == nil {
-		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneVersion && validBinaryPlist(cachePath) {
+		if b, err := os.ReadFile(stampPath); err == nil && string(b) == launchdPruneStamp() && validBinaryPlist(cachePath) {
 			return nil
 		}
 		var err error
@@ -470,7 +500,7 @@ func pruneLaunchdCache(root string) error {
 	if err := writeFileAtomic(cachePath, out); err != nil {
 		return fmt.Errorf("write launchd.plist: %w", err)
 	}
-	return writeFileAtomic(stampPath, []byte(launchdPruneVersion))
+	return writeFileAtomic(stampPath, []byte(launchdPruneStamp()))
 }
 
 // On a watch the system application is Carousel, and the daemons that keep a phone in
@@ -518,14 +548,18 @@ func isMac(root string) bool { return productName(root) == "macOS" }
 
 // disabledLabels are the labels disabled on the root's kind of device.
 func disabledLabels(watch bool) []string {
-	if !watch {
-		return launchdDisabledLabels
-	}
 	var out []string
 	for _, l := range launchdDisabledLabels {
-		if !watchOwnLabels[l] {
-			out = append(out, l)
+		if appleAccountExperimental && appleAccountLabels[l] {
+			continue
 		}
+		if watch && watchOwnLabels[l] {
+			continue
+		}
+		out = append(out, l)
+	}
+	if !watch {
+		return out
 	}
 	return append(out, watchDisabledLabels...)
 }
@@ -677,10 +711,12 @@ func ownJobs(root string, lds map[string]any) bool {
 func jobCmd(args []string) error {
 	fl := flag.NewFlagSet("job", flag.ExitOnError)
 	root := fl.String("root", "", "the root")
+	apple := fl.Bool("apple-experimental", false, "keep the Apple Account daemons running (an experiment)")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
+	appleAccountExperimental = *apple
 	// macOS has its own offline launchd pruning (pruneMacLaunchd) and no iOS guest daemons,
 	// so `fwprep job` refreshes macOS launchd pruning, shared-cache patches, the DNS bridge
 	// job (after cache repairs, which may re-prune launchd from .orig), and the login
