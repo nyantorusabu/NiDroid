@@ -38,9 +38,22 @@ final class Setup {
         return Device.current(c).storageNeeded;
     }
 
-    /** From an IPSW already on the phone: the same, less the download, which is read in place. */
+    /**
+     * Room an install from an IPSW counted in beyond what it unpacks: the staging root, the
+     * files the shared cache is rewritten with, and the Data volume made at the end.
+     */
+    private static final long LOCAL_UNPACKED_EXTRA = 14_000_000_000L;
+
+    /**
+     * From an IPSW already on the phone: nothing is downloaded (it is read in place), so what
+     * is written is the root alone. The download's size took no part in it: the images are
+     * deleted as they are unpacked (tools/fwprep/install.go), and a device whose firmware is
+     * bigger downloads as much of it as one whose firmware is smaller.
+     */
     static long storageNeededLocal(Context c) {
-        return storageNeededWhole(c) - FirmwareDownload.total(c);
+        long unpacked = 0;
+        for (long w : Device.current(c).installWeights) unpacked += w;
+        return unpacked + LOCAL_UNPACKED_EXTRA;
     }
 
     /** The processor's features ikernel needs (README): LSE atomics. */

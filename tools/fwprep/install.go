@@ -214,6 +214,16 @@ func install(args []string) error {
 	if err != nil {
 		return fmt.Errorf("system volume: %w", err)
 	}
+	// The System image is read once and never again: free it before the cryptex is unpacked,
+	// so that the cryptex's and the root's writes fold into what is left instead of the
+	// download and the whole root standing side by side. That peak is what the guide's room
+	// check is set from (Device.storageNeeded, Setup.storageNeededLocal); without this the
+	// 8.4 GB image is still there while everything else is written. An install that fails
+	// past this point downloads it again, and has the room for it now.
+	if !*keep && !*local {
+		os.Remove(img(fw.systemImage))
+		os.Remove(img(fw.systemImage) + ".key")
+	}
 
 	// The OS cryptex, where the System volume's System/Cryptexes/OS points, and the shared
 	// cache in it; without one the cache is on the System volume.
