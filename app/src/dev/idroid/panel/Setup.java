@@ -39,10 +39,16 @@ final class Setup {
     }
 
     /**
-     * Room an install from an IPSW counted in beyond what it unpacks: the staging root, the
-     * files the shared cache is rewritten with, and the Data volume made at the end.
+     * Room an install from an IPSW counted in beyond what it unpacks. Nothing of the firmware
+     * is written beside the root: the stored members are read where they are (fwprep's
+     * -local-ipsw), the shared cache is rewritten in place (cache.go's mapFile), and the Data
+     * volume's disk is a sparse image. What is left is the root's own overhead: blocks a small
+     * file rounds up to, the directories, and that disk's metadata. Measured on the phone
+     * (SM-S942Z): the parts weight 21.2 GB, and the root they make takes 23.0 GB of its storage
+     * after its first boot (19.4 GB of firmware, the rest the boot's own data), so the weight
+     * leaves room over what is written; 2 GB is what the write adds on top of it.
      */
-    private static final long LOCAL_UNPACKED_EXTRA = 14_000_000_000L;
+    private static final long LOCAL_UNPACKED_EXTRA = 2_000_000_000L;
 
     /**
      * From an IPSW already on the phone: nothing is downloaded (it is read in place), so what
