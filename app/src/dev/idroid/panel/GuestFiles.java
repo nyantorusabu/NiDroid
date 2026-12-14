@@ -27,6 +27,12 @@ import java.util.zip.ZipFile;
 final class GuestFiles {
     private static final String TAG = "iDroid";
 
+    /**
+     * The panel's setting for the Apple Account experiment (Settings): `fwprep job` keeps the
+     * daemons behind a sign-in running instead of disabling them. Off: they stay as they are.
+     */
+    static final String APPLE_ACCOUNT = "apple-account";
+
     private GuestFiles() { }
 
     static void install(Context c, File root, boolean enableCamera) {
@@ -305,7 +311,11 @@ final class GuestFiles {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            java.util.List<String> cmd = new java.util.ArrayList<>(
+                    Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
+            if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(APPLE_ACCOUNT, false))
+                cmd.add("-apple-experimental");
+            Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();
