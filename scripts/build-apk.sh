@@ -17,13 +17,16 @@ O=build/apk
 # is the number of commits, which only grows. Without git (a source archive) VERSION_NAME and
 # VERSION_CODE give them.
 if [ -z "$VERSION_NAME" ]; then
-  VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
-  # A fork that keeps no tags names its build in `version`: the app compares its own version
-  # with the release it is offered (UpdateCheck.java), which "0.0-unknown" is always older than.
-  if [ -z "$VERSION_NAME" ] && [ -f version ]; then
+  # A fork names its build in `version`: the tags it carries are not the ones its history
+  # follows (a fork of this repository has v0.1's alone), and the app compares its version
+  # with the release it is offered (UpdateCheck.java), which an older one is offered at
+  # every start.
+  if [ -f version ]; then
     VERSION_NAME="$(cat version)"
+  else
+    VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
+    [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
   fi
-  [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
 fi
 if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
