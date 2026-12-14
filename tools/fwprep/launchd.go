@@ -35,6 +35,12 @@ var appleAccountLabels = map[string]bool{
 	"com.apple.apsd":          true,
 	"com.apple.adid":          true,
 	"com.apple.devicecheckd":  true,
+	// A sign-in that gets past the first pages stops at "Verification Failed" without the
+	// hsa-authentication-server imagent provides: #1627's phone test of the same cluster named
+	// it as the first of the two stops, the other being the device identity the SEP alone
+	// holds. It is on-demand, as the rest: it starts for a request, and nothing else of
+	// Messages or FaceTime comes with it.
+	"com.apple.imagent": true,
 }
 
 // launchdPruneStamp is what a prune leaves: the version of the lists it used, and the
@@ -42,7 +48,9 @@ var appleAccountLabels = map[string]bool{
 // turned on, and one pruned with it is pruned again when it is turned off.
 func launchdPruneStamp() string {
 	if appleAccountExperimental {
-		return launchdPruneVersion + "apple-account\n"
+		// Bumped with the labels the experiment leaves: a root pruned with the last set is
+		// pruned again with this one.
+		return launchdPruneVersion + "apple-account-v2\n"
 	}
 	return launchdPruneVersion
 }
