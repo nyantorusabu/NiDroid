@@ -18,6 +18,11 @@ O=build/apk
 # VERSION_CODE give them.
 if [ -z "$VERSION_NAME" ]; then
   VERSION_NAME="$(git describe --tags --match 'v[0-9]*' --dirty 2>/dev/null | sed 's/^v//')"
+  # A fork that keeps no tags names its build in `version`: the app compares its own version
+  # with the release it is offered (UpdateCheck.java), which "0.0-unknown" is always older than.
+  if [ -z "$VERSION_NAME" ] && [ -f version ]; then
+    VERSION_NAME="$(cat version)"
+  fi
   [ -n "$VERSION_NAME" ] || { VERSION_NAME=0.0-unknown; echo "build-apk.sh: no git tag: version $VERSION_NAME"; }
 fi
 if [ -z "$VERSION_CODE" ]; then
