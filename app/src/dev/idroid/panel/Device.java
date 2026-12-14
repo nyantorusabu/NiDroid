@@ -23,9 +23,11 @@ enum Device {
             new String[] {"Firmware/all_flash/DeviceTree.d27ap.im4p", "141-09773-235.dmg.aea", "141-10327-223.dmg.aea"},
             new long[] {51588L, 2415919104L, 8388608000L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
-            // 25.3 GB is the peak of the install: the cryptex's image and the unpacked root,
-            // the System image freed as soon as it is unpacked (tools/fwprep/install.go).
-            34_000_000_000L, 1170f / 2532f, 1170),
+            // The install's peak: the root it unpacks and the OS cryptex's image, which is still in
+            // the firmware directory while the root is written (the System image is freed as soon
+            // as it is unpacked, tools/fwprep/install.go). 21 GB of root and 2.4 GB of image, with
+            // room over them for the root's overhead (Setup.LOCAL_UNPACKED_EXTRA).
+            27_000_000_000L, 1170f / 2532f, 1170),
     /** Apple Watch Series 9, 41 mm. Its firmware has no OS cryptex: the shared cache is on the System volume. */
     WATCH("Watch7,1", "Apple Watch Series 9", "Apple Watch", "watchOS", "27.2", "24S118", "watch",
             "https://updates.cdn-apple.com/2026FallFCS/fullrestores/142-48899/8300757E-0764-4393-ACB8-F3B486BF7D19/"
@@ -47,7 +49,8 @@ enum Device {
             // The ZIP stores 40094 bytes for the tree. fwprep checks its 40079 bytes after inflation.
             new long[] {40094L, 2415919104L, 8053063680L},
             new long[] {14_487_942_246L, 6_388_701_698L, 10_000_000L, 10_000_000L, 300_000_000L},
-            50_000_000_000L, 1488f / 2266f, 1488),
+            // The phone's parts and the phone's peak: its System volume is the same one.
+            27_000_000_000L, 1488f / 2266f, 1488),
     /** MacBook Air (M1, J313AP). Universal macOS 27.2.1 (26B131) IPSW with OS and App cryptexes. */
     MAC("MacBookAir10,1", "MacBook Air", "Mac", "macOS", "27.2.1", "26B131", "mac",
             "https://updates.cdn-apple.com/2026FallFCS/c202a724-db7e-4d56-917b-110aa0226507/"
