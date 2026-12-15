@@ -40,10 +40,14 @@ build_lib() {
     # the pinned git source and build the unpatched library. Nothing says so; the build
     # succeeds, the library installs, and the runtime then refuses a device the patch took.
     gpu_check_m2v
+    # Fat LTO across the library and its compile helper: the release build's .text is
+    # most of the package, and cross-crate inlining is what shrinks it (and the pages
+    # the loader faults in at boot). It costs link time on the CI runner; the GPU
+    # library's cache key names this script, so a change here rebuilds it.
     (cd "$RVG" &&
-        cargo rustc --release --target $T -p reims-vgpu-c --lib --crate-type cdylib \
+        RUSTFLAGS="-C lto=fat -C codegen-units=1" cargo rustc --release --target $T -p reims-vgpu-c --lib --crate-type cdylib \
             --no-default-features --features vulkan -- -C link-arg=-Wl,-soname,libreims_vgpu.so &&
-        cargo build --release --target $T -p reims-vgpu-c -p reims-vgpu-vulkan \
+        RUSTFLAGS="-C lto=fat -C codegen-units=1" cargo build --release --target $T -p reims-vgpu-c -p reims-vgpu-vulkan \
             --no-default-features --features reims-vgpu-c/vulkan --bin reims-vgpu-compile)
     mkdir -p "$DIST/lib" "$DIST/bin" "$DIST/include"
     cp "$RVG/target/$T/release/libreims_vgpu_c.so" "$DIST/lib/libreims_vgpu.so"
