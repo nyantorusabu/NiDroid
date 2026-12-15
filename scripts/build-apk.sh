@@ -32,13 +32,21 @@ if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
 fi
+# A phone-only package (IDROID_APK_PHONE_ONLY=1) leaves out what only another device
+# runs: the watch's and macOS's Metal bundles (app/src/.../Gpu.java picks them only when
+# that device is selected) and the macOS speaker driver and DNS daemon
+# (app/src/.../GuestFiles.java copies them only for a Mac). The universal package stays
+# the default: a phone-only package on a Mac or a watch falls back to CPU drawing with no
+# speaker driver, so it is only for installs that stay on a phone.
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
 "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
-(cd "$O/dex" && zip -q -j ../base.apk classes.dex)
+# The package is deflated at the highest level: the libraries are most of it, and a
+# download over mobile data is what the user pays for.
+(cd "$O/dex" && zip -q -9 -j ../base.apk classes.dex)
 mkdir -p "$O/lib/arm64-v8a"
 cp build/android/ikernel "$O/lib/arm64-v8a/libikernel.so"
 # The display link's two native pieces: the app's library and the relay a host of another user
@@ -48,7 +56,11 @@ CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1
 "$CC" -O2 -Wall -Wextra -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c \
   -landroid -lnativewindow -llog -ldl
 "$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
-(cd "$O" && zip -q base.apk lib/arm64-v8a/libikernel.so lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so)
+# ikernel is built RelWithDebInfo (scripts/build.sh): strip its debug information, as the
+# GPU libraries are stripped below, so the package does not carry it. The unstripped
+# binary stays in build/android/ikernel for crash analysis.
+"$(dirname "$CC")/llvm-strip" "$O/lib/arm64-v8a/libikernel.so"
+(cd "$O" && zip -q -9 base.apk lib/arm64-v8a/libikernel.so lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so)
 # Hardware rendering, where it is built (scripts/build-gpu.sh; gpu/README.md): the GPU's
 # host, its library and the library's compile helper, programs named as libraries like
 # ikernel, without their debug information; and iOS's side, the Metal bundle, as assets
@@ -64,25 +76,32 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
     cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu"
   fi
-  # The watch's (build-gpu.sh bundle), where it is built.
-  if [ -d build/gpu/bundle-watch/reims-graphics.bundle ]; then
+  # The watch's (build-gpu.sh bundle), where it is built, unless this is a phone-only package.
+  if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -d build/gpu/bundle-watch/reims-graphics.bundle ]; then
     mkdir -p "$O/assets/gpu-watch"
     cp -R build/gpu/bundle-watch/reims-graphics.bundle "$O/assets/gpu-watch/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu-watch"
   fi
-  # macOS Metal bundle (Contents/MacOS layout), where it is built.
-  if [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; then
+  # macOS Metal bundle (Contents/MacOS layout), where it is built, unless phone-only.
+  if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; then
     mkdir -p "$O/assets/gpu-mac"
     cp -R build/gpu/bundle-mac/reims-graphics.bundle "$O/assets/gpu-mac/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu-mac"
   fi
-  (cd "$O" && zip -q -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
+  (cd "$O" && zip -q -9 -r base.apk lib/arm64-v8a/libgpuhost.so lib/arm64-v8a/libreims_vgpu.so \
     lib/arm64-v8a/libreims_vgpu_compile.so $GPU_ASSETS)
   # The Vulkan adapter works with the system driver even in builds without Mesa.
   if [ -f build/gpu/driver/libidroid_vulkan.so ]; then
-    cp build/gpu/driver/*.so "$O/lib/arm64-v8a/"
-    DRIVER_LIBS="$(cd build/gpu/driver && ls *.so | sed 's|^|lib/arm64-v8a/|')"
-    (cd "$O" && zip -q base.apk $DRIVER_LIBS)
+    DRIVER_LIBS=""
+    for so in build/gpu/driver/*.so; do
+      name="$(basename "$so")"
+      # A phone whose own driver works never loads Turnip (Adreno only): a package
+      # without it is only for such a phone, like the phone-only package above.
+      if [ -n "$IDROID_APK_NO_TURNIP" ] && [ "$name" = "libvulkan_freedreno.so" ]; then continue; fi
+      cp "$so" "$O/lib/arm64-v8a/"
+      DRIVER_LIBS="$DRIVER_LIBS lib/arm64-v8a/$name"
+    done
+    (cd "$O" && zip -q -9 base.apk $DRIVER_LIBS)
   else
     echo "build-apk.sh: no build/gpu/driver: no Vulkan adapter or bundled Mesa driver"
   fi
@@ -94,7 +113,7 @@ fi
 if command -v go >/dev/null; then
   scripts/build-fwprep.sh android
   cp build/android/fwprep "$O/lib/arm64-v8a/libfwprep.so"
-  (cd "$O" && zip -q base.apk lib/arm64-v8a/libfwprep.so)
+  (cd "$O" && zip -q -9 base.apk lib/arm64-v8a/libfwprep.so)
   # The licenses of what it links, Go's and the modules' (the module cache writes a capital
   # as "!" and the small letter), for the settings' license page (SettingsActivity).
   MODS="$(go env GOMODCACHE)"
@@ -115,20 +134,27 @@ if command -v go >/dev/null; then
       echo
     done
   } > "$O/assets/NOTICES.txt"
-  (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+  (cd "$O" && zip -q -9 base.apk assets/NOTICES.txt)
 else
   echo "build-apk.sh: no Go: the app cannot prepare a downloaded firmware"
 fi
 # Both the standalone shim and a full driver build carry license notices.
 if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"
-  cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
-  (cd "$O" && zip -q base.apk assets/NOTICES.txt)
+  if [ -n "$IDROID_APK_NO_TURNIP" ]; then
+    # The notices of what is in the package only: drop Turnip's section (from its
+    # header to the shim's), keeping libadrenotools' and the rest.
+    awk '/^== (Mesa|Turnip) /{skip=1} /^== libadrenotools/{skip=0} !skip' \
+      build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  else
+    cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  fi
+  (cd "$O" && zip -q -9 base.apk assets/NOTICES.txt)
 fi
 if [ -f build/camera/ISP.mediacapture ]; then
   mkdir -p "$O/assets/camera"
   cp build/camera/ISP.mediacapture "$O/assets/camera/"
-  (cd "$O" && zip -q base.apk assets/camera/ISP.mediacapture)
+  (cd "$O" && zip -q -9 base.apk assets/camera/ISP.mediacapture)
 else
   echo "build-apk.sh: no build/camera/ISP.mediacapture: guest camera unavailable"
 fi
@@ -137,14 +163,16 @@ fi
 if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
   mkdir -p "$O/assets/audio"
   cp -R build/guest-audio/iDroidAudio.driver "$O/assets/audio/"
-  (cd "$O" && zip -q -r base.apk assets/audio)
+  (cd "$O" && zip -q -9 -r base.apk assets/audio)
 else
   echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
 fi
-if [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
+if [ -n "$IDROID_APK_PHONE_ONLY" ]; then
+  echo "build-apk.sh: phone-only: macOS speaker driver left out"
+elif [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
   mkdir -p "$O/assets/audio-mac"
   cp -R build/guest-audio-mac/iDroidAudio.driver "$O/assets/audio-mac/"
-  (cd "$O" && zip -q -r base.apk assets/audio-mac)
+  (cd "$O" && zip -q -9 -r base.apk assets/audio-mac)
 else
   echo "build-apk.sh: no build/guest-audio-mac: macOS will have no sound device"
 fi
@@ -157,22 +185,24 @@ for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns b
     echo "build-apk.sh: no $daemon"
   fi
 done
-(cd "$O" && zip -q -r base.apk assets/daemons)
-if [ -f build/guest-dns/idroid-dns-mac ]; then
+(cd "$O" && zip -q -9 -r base.apk assets/daemons)
+if [ -n "$IDROID_APK_PHONE_ONLY" ]; then
+  echo "build-apk.sh: phone-only: macOS DNS daemon left out"
+elif [ -f build/guest-dns/idroid-dns-mac ]; then
   mkdir -p "$O/assets/daemons-mac"
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
-  (cd "$O" && zip -q -r base.apk assets/daemons-mac)
+  (cd "$O" && zip -q -9 -r base.apk assets/daemons-mac)
 else
   echo "build-apk.sh: no build/guest-dns/idroid-dns-mac"
 fi
 if [ -d build/guest-installer/share ]; then
   mkdir -p "$O/assets/share"
   cp -R build/guest-installer/share/Payload "$O/assets/share/"
-  (cd "$O" && zip -q -r base.apk assets/share)
+  (cd "$O" && zip -q -9 -r base.apk assets/share)
 fi
 # The app's own license, for the settings' license page.
 mkdir -p "$O/assets" && cp LICENSE "$O/assets/LICENSE"
-(cd "$O" && zip -q base.apk assets/LICENSE)
+(cd "$O" && zip -q -9 base.apk assets/LICENSE)
 "$BT/zipalign" -f 4 "$O/base.apk" "$O/aligned.apk"
 # One signing key for every build, so a new build installs over the last one.
 KS=build/debug.keystore

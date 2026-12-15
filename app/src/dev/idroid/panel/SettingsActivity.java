@@ -326,12 +326,17 @@ public final class SettingsActivity extends Activity {
         ui.row(rate, getString(R.string.settings_refresh), getString(refresh.detail),
                 R.string.settings_refresh_help, v -> chooseRefreshMode(refresh));
         ui.footer(rate, Device.current(this).words(getString(R.string.display_next_boot)));
-        if (Gpu.carriesTurnip(this)) {
-            Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
+        if (Gpu.carriesBundledDriver(this)) {
+            Gpu.DriverPref pref = Gpu.DriverPref.current(this);
             LinearLayout gpu = group(getString(R.string.settings_advanced_graphics));
-            ui.row(gpu, getString(R.string.settings_turnip_mode),
-                    getString(R.string.settings_turnip_detail, getString(mode.label)),
-                    R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
+            ui.row(gpu, getString(R.string.settings_gpu_driver), getString(pref.detail),
+                    R.string.settings_gpu_driver_help, v -> chooseDriverPref(pref));
+            if (Gpu.carriesTurnip(this)) {
+                Gpu.TurnipMode mode = Gpu.TurnipMode.current(this);
+                ui.row(gpu, getString(R.string.settings_turnip_mode),
+                        getString(R.string.settings_turnip_detail, getString(mode.label)),
+                        R.string.settings_turnip_help, v -> chooseTurnipMode(mode));
+            }
             ui.footer(gpu, Device.current(this).words(getString(R.string.display_next_boot)));
         }
         if (Device.current(this) == Device.PHONE) {
@@ -351,6 +356,10 @@ public final class SettingsActivity extends Activity {
             ui.switchRow(guest, getString(R.string.settings_camera), getString(R.string.settings_camera_detail),
                     prefs.getBoolean(CameraLink.ENABLED, true),
                     (button, checked) -> prefs.edit().putBoolean(CameraLink.ENABLED, checked).apply());
+            ui.switchRow(guest, getString(R.string.settings_apple_experiment),
+                    getString(R.string.settings_apple_experiment_detail),
+                    prefs.getBoolean(GuestFiles.APPLE_ACCOUNT, false),
+                    (button, checked) -> prefs.edit().putBoolean(GuestFiles.APPLE_ACCOUNT, checked).apply());
             row(guest, getString(R.string.clip_title), getString(R.string.clip_detail), v -> GuestClipboard.menu(this));
         }
         g = group(null);
@@ -374,6 +383,25 @@ public final class SettingsActivity extends Activity {
         for (int i = 0; i < modes.length; i++) labels[i] = getString(modes[i].label);
         ui.choose(getString(R.string.settings_refresh), labels, current.ordinal(), which -> {
             modes[which].save(this);
+            render();
+        });
+    }
+
+    private void chooseDriverPref(Gpu.DriverPref current) {
+        // Only the drivers this package carries (plus Auto): a Turnip choice is
+        // meaningless in a package without it, and so is a PanVK one.
+        java.util.List<Gpu.DriverPref> shown = new java.util.ArrayList<>();
+        for (Gpu.DriverPref p : Gpu.DriverPref.values()) {
+            if (p.driver == null) shown.add(p);
+            else if (p.driver == Gpu.Driver.SYSTEM) shown.add(p);
+            else if (p.driver == Gpu.Driver.TURNIP && Gpu.carriesTurnip(this)) shown.add(p);
+            else if (p.driver == Gpu.Driver.PANVK && Gpu.carriesPanvk(this)) shown.add(p);
+        }
+        String[] labels = new String[shown.size()];
+        for (int i = 0; i < shown.size(); i++) labels[i] = getString(shown.get(i).label);
+        int at = shown.indexOf(current);
+        ui.choose(getString(R.string.settings_gpu_driver), labels, at < 0 ? 0 : at, which -> {
+            shown.get(which).save(this);
             render();
         });
     }

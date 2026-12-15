@@ -483,6 +483,15 @@ func disableDaemons(dir string, watch bool) error {
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
 	}
+	// The experiment's daemons, back on with it: the prune keeps them in the job cache,
+	// and launchd only loads a job that disabled.plist does not name. Without this a root
+	// disabled before the experiment was turned on keeps them disabled, so their MachServices
+	// are never registered and a lookup fails with "No such process".
+	if appleAccountExperimental {
+		for label := range appleAccountLabels {
+			delete(disabled, label)
+		}
+	}
 	for _, label := range disabledLabels(watch) {
 		disabled[label] = true
 	}
@@ -549,10 +558,12 @@ func dataCmd(args []string) error {
 	root := fl.String("root", "", "the root")
 	ikernel := fl.String("ikernel", "", "ikernel, which runs the firmware's newfs_apfs for the disk")
 	lockscreen := fl.Bool("lockscreen", false, "keep the phone's lock screen")
+	apple := fl.Bool("apple-experimental", false, "keep the Apple Account daemons running (an experiment)")
 	fl.Parse(args)
 	if *root == "" || fl.NArg() != 0 {
 		usage()
 	}
+	appleAccountExperimental = *apple
 	if b, err := os.ReadFile(filepath.Join(*root, "System/Library/CoreServices/SystemVersion.plist")); err == nil &&
 		bytes.Contains(b, []byte("macOS")) {
 		return prepareMacOSData(*root)

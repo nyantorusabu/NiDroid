@@ -191,6 +191,8 @@
     <string name="settings_nav_bar_off">Hidden; a swipe from the bottom edge can bring it back</string>
     <string name="settings_camera">iPhone camera</string>
     <string name="settings_camera_detail">Turn off to reduce memory and GPU use when you don’t need the camera. Takes effect the next time iOS starts.</string>
+    <string name="settings_apple_experiment">Apple Account (experiment)</string>
+    <string name="settings_apple_experiment_detail">Lets the daemons behind an Apple Account sign-in run instead of staying off. Signing in may get further than it does now, or may not finish. Takes effect the next time iOS starts.</string>
     <string name="settings_pip">Picture-in-picture</string>
     <string name="settings_pip_on">Show the %1$s in a small window when you go Home on Android</string>
     <string name="settings_pip_off">Send the %1$s to the background when you go Home on Android</string>
@@ -224,6 +226,15 @@
     <string name="settings_turnip_ubwc_hint">UBWC On + Flag Hint</string>
     <string name="settings_turnip_ubwc">UBWC On</string>
     <string name="settings_turnip_sysmem">Sysmem Fallback</string>
+    <string name="settings_gpu_driver">GPU driver</string>
+    <string name="settings_gpu_driver_auto">Auto</string>
+    <string name="settings_gpu_driver_auto_detail">Auto: keep the driver that worked last</string>
+    <string name="settings_gpu_driver_system">System driver</string>
+    <string name="settings_gpu_driver_system_detail">System driver: this phone’s own Vulkan driver</string>
+    <string name="settings_gpu_driver_turnip">Turnip</string>
+    <string name="settings_gpu_driver_turnip_detail">Turnip: Mesa’s driver for Adreno</string>
+    <string name="settings_gpu_driver_panvk">PanVK</string>
+    <string name="settings_gpu_driver_panvk_detail">PanVK: Mesa’s experimental driver for Mali</string>
     <string name="settings_feedback">Report a problem</string>
     <string name="settings_feedback_detail">On GitHub: a bug report, a question or an idea</string>
     <string name="settings_logs">Share logs</string>

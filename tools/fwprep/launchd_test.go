@@ -698,6 +698,63 @@ func TestControlWidgetIntentDaemons(t *testing.T) {
 	}
 }
 
+// The Apple Account experiment's daemons come back on with it: a root disabled before the
+// experiment was turned on has them in disabled.plist, and the prune keeps them in the job
+// cache, so disableDaemons must take them out again or launchd never registers their
+// MachServices and a lookup fails with "No such process". Turning the experiment off puts
+// them back.
+func TestAppleAccountDaemonsComeBackWithTheExperiment(t *testing.T) {
+	for label := range appleAccountLabels {
+		found := false
+		for _, l := range launchdDisabledLabels {
+			if l == label {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("%s is not in launchdDisabledLabels", label)
+		}
+	}
+	db := filepath.Join(t.TempDir(), "com.apple.xpc.launchd")
+	if err := os.MkdirAll(db, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	read := func() map[string]any {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(db, "disabled.plist"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var disabled map[string]any
+		if _, err := plist.Unmarshal(raw, &disabled); err != nil {
+			t.Fatal(err)
+		}
+		return disabled
+	}
+	// Off: they are disabled.
+	appleAccountExperimental = false
+	if err := disableDaemons(db, false); err != nil {
+		t.Fatal(err)
+	}
+	for label := range appleAccountLabels {
+		if _, off := read()[label]; !off {
+			t.Errorf("%s not disabled with the experiment off", label)
+		}
+	}
+	// On: they come back.
+	appleAccountExperimental = true
+	defer func() { appleAccountExperimental = false }()
+	if err := disableDaemons(db, false); err != nil {
+		t.Fatal(err)
+	}
+	for label := range appleAccountLabels {
+		if _, off := read()[label]; off {
+			t.Errorf("%s still disabled with the experiment on", label)
+		}
+	}
+}
+
 func TestPrepareMacOSDataUmaskAndLaunchAgents(t *testing.T) {
 	root := t.TempDir()
 	// Seed minimal SSV layout: templates, launchd.plist, and 3 sample LaunchAgents (core, disabled, non-core).

@@ -27,6 +27,12 @@ import java.util.zip.ZipFile;
 final class GuestFiles {
     private static final String TAG = "iDroid";
 
+    /**
+     * The panel's setting for the Apple Account experiment (Settings): `fwprep job` keeps the
+     * daemons behind a sign-in running instead of disabling them. Off: they stay as they are.
+     */
+    static final String APPLE_ACCOUNT = "apple-account";
+
     private GuestFiles() { }
 
     static void install(Context c, File root, boolean enableCamera) {
@@ -34,24 +40,21 @@ final class GuestFiles {
         if (device == Device.MAC) {
             copy(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copy(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
-            daemonJobs(c, root);
+            daemonJobsAndRegistry(c, root);
             timeZone(root, device);
-            registry(c, root);
             return;
         }
         if (!device.ios()) {  // the daemons and the driver are built for iOS
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
-            daemonJobs(c, root);
-            registry(c, root);
+            daemonJobsAndRegistry(c, root);
             return;
         }
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
-        daemonJobs(c, root);
+        daemonJobsAndRegistry(c, root);
         shallowFramebuffer(root);
         timeZone(root, device);
-        registry(c, root);
         if (enableCamera) camera(c, root);
     }
 
@@ -97,6 +100,7 @@ final class GuestFiles {
      * does not have leaves the link as it is.
      */
     private static void timeZone(File root, Device device) {
+        timeZoneDataset(root);
         String zone = java.util.TimeZone.getDefault().getID();
         if (!zone.matches("[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*")) return;
         if (!new File(root, "usr/share/zoneinfo.default/" + zone).isFile()) {
@@ -124,6 +128,91 @@ final class GuestFiles {
             android.system.Os.rename(fresh.getPath(), link.getPath());
         } catch (android.system.ErrnoException e) {
             Log.w(TAG, "cannot set guest time zone at " + link, e);
+        }
+    }
+
+    /**
+     * Seed the installed time-zone dataset tzinit reads first: /var/db/timezone/tz/<version>/
+     * with the zone data and the ICU data, and /var/db/timezone/tz_latest naming it. Without
+     * an installed dataset tzinit falls back to building the system dataset, which fails on
+     * this firmware and stops the boot. The dataset points at the system's own zone and ICU
+     * data, which is what the firmware installs as the current dataset.
+     *
+     * What tzinit looks for in a dataset: the zone data as <dataset>/zoneinfo, and the ICU
+     * schema as a file named icutz<schema>.dat inside a directory <dataset>/icutz, where
+     * <schema> is /usr/share/icu/icutzformat.txt. A directory iterator over a missing
+     * icutz/ throws, which stops the boot, so the directory and the file must both be
+     * there; a link named icutz<schema> to the ICU directory is not what it scans.
+     * Idempotent: every piece is checked before it is made, and a tz_latest already
+     * naming a dataset keeps naming it.
+     */
+    private static void timeZoneDataset(File root) {
+        File tzDir = new File(root, "private/var/db/timezone");
+        File tzLatest = new File(tzDir, "tz_latest");
+        String version = null;
+        try {
+            String target = android.system.Os.readlink(tzLatest.getPath());
+            if (target != null && target.startsWith("/var/db/timezone/tz/")) {
+                version = target.substring("/var/db/timezone/tz/".length());
+            }
+        } catch (android.system.ErrnoException e) {
+            // No current dataset: seed one below.
+        }
+        if (version == null || version.isEmpty() || version.contains("/")) {
+            version = readSmallText(new File(root, "usr/share/zoneinfo.default/+VERSION"));
+        }
+        String schema = readSmallText(new File(root, "usr/share/icu/icutzformat.txt"));
+        if (version == null || schema == null
+                || !version.matches("[0-9]+[a-z]+(\\.[0-9]+)?(\\.[0-9]+)?")
+                || !schema.matches("[0-9]+[lbe]")) {
+            Log.w(TAG, "Guest time zone data has no usable version or ICU schema; dataset not seeded");
+            return;
+        }
+        File dataset = new File(tzDir, "tz/" + version);
+        dataset.mkdirs();
+        setTimeZoneLink(new File(dataset, "zoneinfo"), "/usr/share/zoneinfo.default");
+        File icutz = new File(dataset, "icutz");
+        icutz.mkdirs();
+        // The earlier seeding put a link named icutz<schema> to the ICU directory here;
+        // that is not a file tzinit scans, so it goes.
+        removeTimeZoneLink(new File(dataset, "icutz" + schema));
+        String icuData = icuDataFile(root);
+        if (icuData == null) {
+            Log.w(TAG, "Guest ICU data file not found; time-zone dataset incomplete");
+        } else {
+            setTimeZoneLink(new File(icutz, "icutz" + schema + ".dat"), icuData);
+        }
+        setTimeZoneLink(tzLatest, "/var/db/timezone/tz/" + version);
+    }
+
+    /** Removes a link, if one is there; a real file or directory is left alone. */
+    private static void removeTimeZoneLink(File link) {
+        try {
+            android.system.Os.readlink(link.getPath());
+        } catch (android.system.ErrnoException e) {
+            return; // no link there
+        }
+        if (!link.delete()) Log.w(TAG, "cannot remove guest time zone link " + link);
+    }
+
+    /** The system's ICU data file, e.g. /usr/share/icu/icudt78l.dat, or null. */
+    private static String icuDataFile(File root) {
+        String[] names = new File(root, "usr/share/icu").list();
+        if (names == null) return null;
+        for (String name : names) {
+            if (name.matches("icudt[0-9]+[lbe]\\.dat")) return "/usr/share/icu/" + name;
+        }
+        return null;
+    }
+
+    private static String readSmallText(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] bytes = new byte[64];
+            int n = in.read(bytes);
+            if (n <= 0) return null;
+            return new String(bytes, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return null;
         }
     }
 
@@ -183,6 +272,32 @@ final class GuestFiles {
     }
 
     /**
+     * The two fwprep checks that run before every boot, together: the job cache
+     * (launchd.plist) and the IOKit registry (registry.bin and its stamp) are
+     * independent subcommands writing different files, so they run at once instead
+     * of one after the other. Neither depends on the framebuffer or the time zone,
+     * which still run after them.
+     */
+    private static void daemonJobsAndRegistry(Context c, File root) {
+        Thread jobs = new Thread(() -> daemonJobs(c, root));
+        Thread reg = new Thread(() -> registry(c, root));
+        jobs.start();
+        reg.start();
+        try {
+            jobs.join();
+            reg.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            // The checks still have to finish before the boot starts: wait them out.
+            try {
+                jobs.join();
+                reg.join();
+            } catch (InterruptedException ignored) {
+            }
+        }
+    }
+
+    /**
      * fwprep owns the job cache, which a firmware install replaces: `fwprep job` decides what
      * a root needs (an older prune version, a missing stamp, iDroid's jobs, the guest daemons
      * present) and changes nothing where it is current, so it runs before every boot.
@@ -196,7 +311,11 @@ final class GuestFiles {
                 Log.w(TAG, "no fwprep in this build: cannot register guest daemons");
                 return;
             }
-            Process p = new ProcessBuilder(fwprep.getPath(), "job", "-root", root.getPath())
+            java.util.List<String> cmd = new java.util.ArrayList<>(
+                    Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
+            if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(APPLE_ACCOUNT, false))
+                cmd.add("-apple-experimental");
+            Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))
                     .start();

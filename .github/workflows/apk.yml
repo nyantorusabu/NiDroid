@@ -16,10 +16,11 @@
 #
 # The Macs are few and every run waited for one, so what `ios` makes is kept (a cache) under a
 # key of all it is made from: guest/, the scripts that build it, the sources the bundles are made
-# of (the pins, reims-vgpu's patches and gpu/bundle), and this file, which names the Xcode.
-# `ios-kept` looks for it on a Linux runner, and where it is there (most changes touch none of
-# that) `ios` is skipped and `build` takes the kept parts. A new image of the Mac runner (its
-# macOS, its Xcode's build) is only met when one of those files next changes.
+# of (the pins, reims-vgpu's patches and gpu/bundle), and the Xcode it is built with. This file
+# itself is not in the key: an unrelated change to the workflow must not throw the kept parts
+# away, nor break the sharing of the kept parts between branches. `ios-kept` looks for it on a
+# Linux runner, and where it is there (most changes touch none of that) `ios` is skipped and
+# `build` takes the kept parts. A change of Xcode changes the key, and the parts are built again.
 #
 # Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
 # project's key, so a build installs over the last one. Without it (pull requests from forks)
@@ -34,6 +35,15 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      phone_only:
+        description: 'Phone-only package (leave out the watch and macOS files)'
+        type: boolean
+        default: false
+      no_turnip:
+        description: 'Leave out Mesa Turnip (only for a phone whose own driver works)'
+        type: boolean
+        default: false
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -63,15 +73,19 @@ jobs:
       - uses: actions/checkout@v7
       # git's own list of those files (path, mode, content), so that a renamed source is another
       # key as a changed one is. Not scripts/gpu-sources.sh: a change to it changes no source.
+      # Not this file either: an unrelated change to the workflow must not throw the kept parts
+      # away (the Macs are few) nor break the sharing of the kept parts between branches. Only
+      # the Xcode the parts are built with is in the key, as the versions this file names.
       - id: key
         run: |
           INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
             scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
             scripts/build-location.sh \
-            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle \
-            .github/workflows/apk.yml)
+            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
-          echo "key=ios-$(echo "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          XCODE=$(grep -oE 'xcode-[0-9]+|Xcode_[0-9]+(\.[0-9]+)*' .github/workflows/apk.yml | sort -u)
+          [ -n "$XCODE" ]
+          echo "key=ios-$(echo "$INPUTS" "$XCODE" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept
         with:
@@ -183,8 +197,21 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'scripts/build-gpu.sh') }}
           restore-keys: gpu-linux-
+
+      # The toolchain the GPU library is built with (a dated nightly, named by
+      # reims-vgpu's rust-toolchain.toml) and the Android target it needs: rustup installs
+      # them on a fresh runner, a download of hundreds of megabytes on every run. Kept,
+      # keyed by the same pin as the library's build (gpu/sources.lock). Only main, a tag
+      # and a run by hand keep theirs (below): a pull request reads main's and keeps none
+      # of its own, as one is some hundreds of megabytes and the pull requests' together
+      # would push main's out of the repository's 10 GB of caches.
+      - uses: actions/cache/restore@v6
+        id: rustup
+        with:
+          path: ~/.rustup
+          key: rustup-${{ hashFiles('gpu/sources.lock') }}
 
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
       # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
@@ -265,6 +292,11 @@ jobs:
             work/src/reims-vgpu
             work/src/metal2vulkan
           key: ${{ steps.gpu.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name != 'pull_request' && steps.rustup.outputs.cache-hit != 'true'
+        with:
+          path: ~/.rustup
+          key: ${{ steps.rustup.outputs.cache-primary-key }}
 
       - name: Turnip and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
@@ -293,6 +325,8 @@ jobs:
       - name: APK
         id: apk
         run: |
+          if [ "${{ inputs.phone_only }}" = "true" ]; then export IDROID_APK_PHONE_ONLY=1; fi
+          if [ "${{ inputs.no_turnip }}" = "true" ]; then export IDROID_APK_NO_TURNIP=1; fi
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
@@ -314,6 +348,14 @@ jobs:
         with:
           name: ${{ env.NAME }}
           path: out/
+          if-no-files-found: error
+
+      # The unstripped ikernel, so a crash of a shipped build can still be read: the APK
+      # carries it stripped (scripts/build-apk.sh).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-symbols
+          path: build/android/ikernel
           if-no-files-found: error
 
   # Both publishing jobs say build's result themselves: the implicit success() looks at every job
