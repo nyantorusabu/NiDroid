@@ -513,15 +513,16 @@ bool attach(uint32_t id, uint64_t alloc_size, bool create, Local* out, bool in_r
   return true;
 }
 
-void detach(uint32_t id) {
+bool detach(uint32_t id) {
   std::lock_guard<std::mutex> hold(g_local_lock);
   for (size_t i = 0; i < g_local.size(); ++i) {
     if (g_local[i].id != id) continue;
-    if (--g_local[i].refs > 0) return;
+    if (--g_local[i].refs > 0) return true;
     vm::release(g_local[i].addr, g_local[i].len);
     g_local.erase(g_local.begin() + static_cast<long>(i));
-    return;
+    return true;
   }
+  return false;
 }
 
 void drop_global(uint32_t id) {
@@ -635,15 +636,16 @@ namespace {
 // Apple's lossless-compression formats (the '&' ones) are served as their linear
 // equivalents: nothing here compresses or decompresses, so a surface asked for in a
 // compressed format is backed linearly and reported as the linear format — which every
-// reader and writer (the guest's Metal, the GPU host) then agrees on. All four
+// reader and writer (the guest's Metal, the GPU host) then agrees on. All these
 // compressed formats arrive from the guest with 16x16 compressed-tile plane geometry
 // (element_width=16, element_height=16, bytes_per_element=1024/2048/256) and a
 // compressed alloc_size estimate: strip that tile geometry so layout_at() derives true
 // linear strides and plane offsets, otherwise reims-vgpu sees a tile-row bytes_per_row
-// (e.g. 98304 for 1536px) and refuses BufferTextureLayout. Only the four asked for
+// (e.g. 98304 for 1536px) and refuses BufferTextureLayout. Only the five asked for
 // today are mapped (&BGA is Lossless_32BGRA, &RhA Lossless_64RGBAHalf, &w3r the AGX
-// form of w30r, &b38 the two-plane form of b3a8); any other '&' format is left as-is
-// for the caller in method() to refuse with Unsupported before layout (#949, #1045).
+// form of w30r, &b38 the two-plane form of b3a8, &20h the form of 2C0h); any other
+// '&' format is left as-is for the caller in method() to refuse with Unsupported
+// before layout (#949, #1045).
 void compress_normalize(Props& p) {
   auto clear_compressed_single = [&](uint32_t linear_fmt, uint16_t bpe) {
     if (p.plane_count) {
@@ -663,6 +665,7 @@ void compress_normalize(Props& p) {
     case 0x26424741: clear_compressed_single(0x42475241, 4); break;  // &BGA -> BGRA
     case 0x26526841: clear_compressed_single(0x52476841, 8); break;  // &RhA -> RGhA
     case 0x26773372: clear_compressed_single(0x77333072, 4); break;  // &w3r -> w30r
+    case 0x26323068: clear_compressed_single(0x32433068, 4); break;  // &20h -> 2C0h
     case 0x26623338: {  // &b38 -> b3a8 (10-bit color plane + 8-bit alpha plane)
       p.pixel_format = 0x62336138;
       p.alloc_size = 0;
@@ -907,6 +910,7 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
         for (auto& s : g->s)
           if (!s.used) {
             id = g->next_id++;
+            if (!id) id = g->next_id++;
             s = {true, id, 1, p, in_ram, false, false, ram_at, ram_len};
             break;
           }
@@ -956,14 +960,20 @@ int32_t method(uint32_t selector, const std::vector<uint64_t>& in, const std::st
     }
     case 35: {  // create a mach port(id, options) -> name
       if (in.empty()) return kIOReturnBadArgument;
+      const uint32_t id = static_cast<uint32_t>(in[0]);
       {
         shm::Hold h(g->lock);
-        Surface* s = find(static_cast<uint32_t>(in[0]));
+        Surface* s = find(id);
         if (!s) return kIOReturnNotFound;
         s->refs++;  // held until the last send right goes away
       }
+      const uint32_t port = ipc::kobject_port(mig::Kobj::kIoSurface, id);
+      if (!port) {
+        drop_global(id);
+        return kIOReturnNoMemory;
+      }
       if (out.empty()) out.resize(1);
-      out[0] = ipc::kobject_port(mig::Kobj::kIoSurface, in[0]);
+      out[0] = port;
       return 0;
     }
     case 9: {  // set_value(IOSurfaceValueArgs: u32 id, u32 pad, u32 flags, OSSerializeBinary) -> u32 seed
@@ -1108,8 +1118,13 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       Local l;
       if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
       auto* n = reinterpret_cast<std::atomic<uint64_t>*>(l.addr + kStUseCount);
-      if (index == 0) n->fetch_add(1);
-      else if (n->load()) n->fetch_sub(1);
+      if (index == 0) {
+        n->fetch_add(1);
+      } else {
+        uint64_t cur = n->load(std::memory_order_acquire);
+        while (cur != 0 && !n->compare_exchange_weak(cur, cur - 1, std::memory_order_acq_rel,
+                                                     std::memory_order_acquire)) {}
+      }
       return 0;
     }
     case 2: case 3: {  // lock / unlock (id, options, seed*): writers change the seed
@@ -1134,9 +1149,7 @@ uint64_t trap(uint32_t index, const uint64_t* p) {
       // Lets go of one reference (id): the one a create or a lookup gave. The framework
       // keeps one client a surface in a process, and calls this for each lookup that found
       // the client it already had, and once more as that client ends.
-      Local l;
-      if (!local(id, &l)) return static_cast<uint32_t>(kIOReturnNotFound);
-      detach(id);
+      if (!detach(id)) return static_cast<uint32_t>(kIOReturnNotFound);
       drop_global(id);
       return 0;
     }
@@ -1170,8 +1183,7 @@ bool hold(uint32_t id, Props* layout_out, void** base) {
 }
 
 void unhold(uint32_t id) {
-  detach(id);
-  drop_global(id);
+  if (detach(id)) drop_global(id);
 }
 
 bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, uint64_t* pages_length) {
@@ -1192,6 +1204,13 @@ bool pages_for_gpu(uint32_t id, uint64_t base, uint64_t length, uint64_t* at, ui
 void cpu_reads(uint32_t id) {
   Local l;
   if (local(id, &l) && word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, true);
+}
+
+void cpu_writes(uint32_t id) {
+  Local l;
+  if (!local(id, &l)) return;
+  if (word(l, kStOnGpu)->load(std::memory_order_relaxed)) gpu::surface_lock(id, false);
+  word(l, kStSeed)->fetch_add(1);
 }
 
 }  // namespace idroid::iosurface

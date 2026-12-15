@@ -27,12 +27,6 @@ import java.util.zip.ZipFile;
 final class GuestFiles {
     private static final String TAG = "iDroid";
 
-    /**
-     * The panel's setting for the Apple Account experiment (Settings): `fwprep job` keeps the
-     * daemons behind a sign-in running instead of disabling them. Off: they stay as they are.
-     */
-    static final String APPLE_ACCOUNT = "apple-account";
-
     private GuestFiles() { }
 
     static void install(Context c, File root, boolean enableCamera) {
@@ -50,6 +44,7 @@ final class GuestFiles {
             daemonJobsAndRegistry(c, root);
             return;
         }
+        if (device == Device.PHONE) MicLink.prepare(c, root.getParentFile());
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
         daemonJobsAndRegistry(c, root);
@@ -313,8 +308,6 @@ final class GuestFiles {
             }
             java.util.List<String> cmd = new java.util.ArrayList<>(
                     Arrays.asList(fwprep.getPath(), "job", "-root", root.getPath()));
-            if (c.getSharedPreferences("panel", Context.MODE_PRIVATE).getBoolean(APPLE_ACCOUNT, false))
-                cmd.add("-apple-experimental");
             Process p = new ProcessBuilder(cmd)
                     .redirectErrorStream(true)
                     .redirectOutput(new File(root.getParentFile(), "fwprep-job.log"))

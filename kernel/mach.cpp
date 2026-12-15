@@ -209,6 +209,17 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
     case M__kernelrpc_mach_vm_purgable_control_trap:
       if (a[3]) put<int32_t>(a[3], 0);
       return KERN_SUCCESS;
+    case M_mach_vm_reclaim_update_kernel_accounting_trap: {
+      // (target_task, uint64_t* bytes_reclaimed_out)
+      uint64_t data = 0;
+      if (ipc::kobject_of(static_cast<uint32_t>(a[0]), &data) != mig::Kobj::kTask ||
+          static_cast<int>(data) != ipc::current_task())
+        return 16;  // KERN_INVALID_TASK
+      uint64_t bytes = 0;
+      int kr = vm::reclaim_update_accounting(&bytes);
+      if (!kr && a[1] && !copy_out(a[1], &bytes, sizeof bytes)) return 1;  // KERN_INVALID_ADDRESS
+      return static_cast<uint64_t>(kr);
+    }
 
     case M_mach_msg2_trap: return mach_msg2(c, a);
     case M_mach_msg_trap: case M_mach_msg_overwrite_trap: {
@@ -269,7 +280,7 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       }
       mig::Kobj k = ipc::kobject_of(static_cast<uint32_t>(a[0]), &t);
       int32_t pid = -1;
-      if (k == mig::Kobj::kTask) {
+      if (k == mig::Kobj::kTask || k == mig::Kobj::kTaskName) {
         pid = ipc::pid_of_task(static_cast<int>(t));
       } else if (k == mig::Kobj::kTaskInfo) {
         int32_t want_pid = static_cast<int32_t>(t >> 32);
@@ -284,12 +295,19 @@ uint64_t mach(Ctx& c, int n, const uint64_t* a) {
       put<int32_t>(a[1], pid);
       return KERN_SUCCESS;
     }
-    case M_task_for_pid:
-    case M_task_name_for_pid: {
+    case M_task_for_pid: {
       // (target_tport, pid, mach_port_name_t* t): launchd watches its jobs through these
       int32_t pid = static_cast<int32_t>(a[1]);
       int t = proc::task_of_pid(pid);
-      uint32_t name = t >= 0 ? ipc::task_port_name(t) : 0;
+      uint32_t name = t >= 0 ? ipc::task_port_name(t, pid) : 0;
+      put<uint32_t>(a[2], name);
+      return name ? KERN_SUCCESS : KERN_FAILURE;
+    }
+    case M_task_name_for_pid: {
+      // Returns a restricted task_name port (disallows TASK_DYLD_INFO and control ops).
+      int32_t pid = static_cast<int32_t>(a[1]);
+      int t = proc::task_of_pid(pid);
+      uint32_t name = t >= 0 ? ipc::task_name_port_name(t, pid) : 0;
       put<uint32_t>(a[2], name);
       return name ? KERN_SUCCESS : KERN_FAILURE;
     }

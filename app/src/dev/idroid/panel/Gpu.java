@@ -54,7 +54,7 @@ final class Gpu {
     static final String PANVK = "libvulkan_panfrost.so";
     private static final String SHIM = "libidroid_vulkan.so";
     /** Beside the root: the driver the last host that took a device had ("system", "turnip", "panvk"). */
-    private static final String DRIVER = "gpu-driver";
+    static final String DRIVER = "gpu-driver";
 
     enum Driver {
         SYSTEM("system", "the device's driver"),
@@ -62,6 +62,36 @@ final class Gpu {
         PANVK("panvk", "PanVK");
         final String id, label;
         Driver(String id, String label) { this.id = id; this.label = label; }
+    }
+
+    enum DriverMode {
+        AUTO(R.string.settings_gpu_driver_auto),
+        TURNIP(R.string.settings_gpu_driver_turnip),
+        SYSTEM(R.string.settings_gpu_driver_system),
+        PANVK(R.string.settings_gpu_driver_panvk);
+
+        private static final String PREF = "gpu_driver_mode";
+        final int label;
+
+        DriverMode(int label) {
+            this.label = label;
+        }
+
+        static DriverMode current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    private static boolean prefersTurnipSoc() {
+        if (android.os.Build.VERSION.SDK_INT < 31) return false;
+        String soc = android.os.Build.SOC_MODEL;
+        return "SM6475".equalsIgnoreCase(soc);
     }
 
     enum TurnipMode {
@@ -143,14 +173,18 @@ final class Gpu {
                 if (listens(p, log, from, SOCKET)) {
                     Log.i(TAG, "the GPU's host is up (" + a.name() + ", " + a.probe + ")");
                     remember(c, home, a.driver);
-                    if (device == Device.PHONE && (a.probe == Probe.SERVICES || a.probe == Probe.APPS)) {
+                    if (device == Device.PHONE || device == Device.PAD) {
                         try {
-                            PosterCache.refresh(new File(home, "root"));
+                            File root = new File(home, "root");
+                            if (device == Device.PHONE && (a.probe == Probe.SERVICES || a.probe == Probe.APPS))
+                                PosterCache.refresh(root);
+                            else PosterCache.refreshEmpty(root);
                         } catch (IOException e) {
                             Log.w(TAG, "cannot refresh wallpaper thumbnails", e);
                         }
                     }
-                    if (a.probe == Probe.SERVICES) return serviceOptions(home, true, enableCamera);
+                    if (a.probe == Probe.SERVICES)
+                        return serviceOptions(home, true, device == Device.PHONE && enableCamera);
                     List<String> o = options(c, home, a.small, enableCamera);
                     if (a.probe == Probe.APPS) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
@@ -189,7 +223,7 @@ final class Gpu {
     /**
      * EXPERIMENTAL: works through an experimental driver (e.g. PanVK on Mali).
      * APPS: for the apps alone, the window server compositing on the CPU.
-     * SERVICES: GPU acceleration for wallpaper and camera services on small-floor phones, the rest drawn on the CPU.
+     * SERVICES: built-in wallpapers (and camera on iPhone) use the GPU, the rest draws on the CPU.
      */
     enum Probe {
         YES, EXPERIMENTAL, APPS, SERVICES, NO_HOST, REFUSED;
@@ -287,6 +321,10 @@ final class Gpu {
         }
         if (shim && device != Device.PHONE)
             order.add(new Attempt(Driver.SYSTEM, true, true, device == Device.MAC ? Probe.YES : Probe.APPS));
+        // Keep the iPad's app-capable attempts first. Without Metal the default
+        // Mercury wallpaper stays black even when the CPU draws the Home Screen.
+        if (device == Device.PAD)
+            order.add(new Attempt(Driver.SYSTEM, true, false, Probe.SERVICES));
         return order;
     }
 
@@ -299,39 +337,6 @@ final class Gpu {
     }
 
     /**
-     * The graphics driver Settings chooses for the next boot: the one that
-     * worked last, or a named one. A named driver is tried first and the
-     * others still follow, so a driver that cannot start falls back.
-     */
-    enum DriverPref {
-        AUTO(R.string.settings_gpu_driver_auto, R.string.settings_gpu_driver_auto_detail, null),
-        SYSTEM(R.string.settings_gpu_driver_system, R.string.settings_gpu_driver_system_detail, Driver.SYSTEM),
-        TURNIP(R.string.settings_gpu_driver_turnip, R.string.settings_gpu_driver_turnip_detail, Driver.TURNIP),
-        PANVK(R.string.settings_gpu_driver_panvk, R.string.settings_gpu_driver_panvk_detail, Driver.PANVK);
-
-        private static final String PREF = "gpu_driver";
-        final int label;
-        final int detail;
-        final Driver driver;
-
-        DriverPref(int label, int detail, Driver driver) {
-            this.label = label;
-            this.detail = detail;
-            this.driver = driver;
-        }
-
-        static DriverPref current(Context c) {
-            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
-            try { return valueOf(saved); }
-            catch (IllegalArgumentException e) { return AUTO; }
-        }
-
-        void save(Context c) {
-            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
-        }
-    }
-
-    /**
      * The drivers to try, in order: the device's own first, then bundled Mesa drivers
      * (Turnip, PanVK); whichever last succeeded with this package and system (or Turnip
      * when macOS lost the system GPU early) goes first.
@@ -341,26 +346,32 @@ final class Gpu {
         available.add(Driver.SYSTEM);
         if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
         if (hasDriver(c, Driver.PANVK)) available.add(Driver.PANVK);
-        DriverPref pref = DriverPref.current(c);
-        if (pref.driver != null && available.contains(pref.driver)) {
-            available.remove(pref.driver);
-            available.add(0, pref.driver);
+        DriverMode pref = DriverMode.current(c);
+        if (pref == DriverMode.TURNIP && available.contains(Driver.TURNIP)) {
+            available.remove(Driver.TURNIP);
+            available.add(0, Driver.TURNIP);
             return available;
         }
-        if (home != null) {
-            String currentStamp = stamp(c);
-            if (available.contains(Driver.TURNIP) && preferTurnip(home, currentStamp, Device.current(c))) {
-                available.remove(Driver.TURNIP);
-                available.add(0, Driver.TURNIP);
-            } else {
-                List<String> saved = Kernel.lines(new File(home, DRIVER));
-                if (saved.size() == 2 && currentStamp.equals(saved.get(1))) {
-                    for (Driver d : available) {
-                        if (d.id.equals(saved.get(0))) {
-                            available.remove(d);
-                            available.add(0, d);
-                            break;
-                        }
+        if (pref == DriverMode.PANVK && available.contains(Driver.PANVK)) {
+            available.remove(Driver.PANVK);
+            available.add(0, Driver.PANVK);
+            return available;
+        }
+        if (pref == DriverMode.SYSTEM) {
+            return available;
+        }
+        String currentStamp = stamp(c);
+        if (available.contains(Driver.TURNIP) && preferTurnip(home, currentStamp, Device.current(c))) {
+            available.remove(Driver.TURNIP);
+            available.add(0, Driver.TURNIP);
+        } else if (home != null) {
+            List<String> saved = Kernel.lines(new File(home, DRIVER));
+            if (saved.size() == 2 && currentStamp.equals(saved.get(1))) {
+                for (Driver d : available) {
+                    if (d.id.equals(saved.get(0))) {
+                        available.remove(d);
+                        available.add(0, d);
+                        break;
                     }
                 }
             }
@@ -369,11 +380,18 @@ final class Gpu {
     }
 
     static boolean preferTurnip(File home, String stamp, Device device) {
-        List<String> record = Kernel.lines(new File(home, DRIVER));
+        return preferTurnip(home, stamp, device, prefersTurnipSoc());
+    }
+
+    static boolean preferTurnip(File home, String stamp, Device device, boolean preferSoc) {
+        List<String> record = home != null ? Kernel.lines(new File(home, DRIVER))
+                : java.util.Collections.emptyList();
+        if (preferSoc && (record.size() != 2 || !stamp.equals(record.get(1)))) return true;
         if (record.equals(java.util.Arrays.asList("turnip", stamp))) return true;
         // The probe only creates a device. It can still be lost drawing the first
         // login frame. Check the previous boot's first 64 KiB before clearing it.
-        return device == Device.MAC && record.equals(java.util.Arrays.asList("system", stamp))
+        return home != null && device == Device.MAC
+                && record.equals(java.util.Arrays.asList("system", stamp))
                 && says(new File(home, "gpu-host.log"), 0, "(rt-device-lost)");
     }
 

@@ -34,8 +34,15 @@ public class GpuDriverTest {
         List<Gpu.Attempt> watch = Gpu.attempts(Device.WATCH, system, true, false);
         checkAttempt(watch.get(1), Gpu.Driver.SYSTEM, true, false, Gpu.Probe.APPS);
         checkAttempt(watch.get(2), Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS);
-        checkAttempt(Gpu.attempts(Device.PAD, system, true, false).get(1),
-                Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS);
+        List<Gpu.Attempt> pad = Gpu.attempts(Device.PAD, system, false, false);
+        if (pad.size() != 2) throw new AssertionError("iPad without adapter");
+        checkAttempt(pad.get(0), Gpu.Driver.SYSTEM, false, false, Gpu.Probe.YES);
+        checkAttempt(pad.get(1), Gpu.Driver.SYSTEM, true, false, Gpu.Probe.SERVICES);
+        // An app-capable driver still wins over wallpaper-only acceleration.
+        List<Gpu.Attempt> adapted = Gpu.attempts(Device.PAD, system, true, false);
+        if (adapted.size() != 3) throw new AssertionError("iPad with adapter");
+        checkAttempt(adapted.get(1), Gpu.Driver.SYSTEM, true, true, Gpu.Probe.APPS);
+        checkAttempt(adapted.get(2), Gpu.Driver.SYSTEM, true, false, Gpu.Probe.SERVICES);
         checkAttempt(Gpu.attempts(Device.MAC, system, true, false).get(1),
                 Gpu.Driver.SYSTEM, true, true, Gpu.Probe.YES);
     }
@@ -66,7 +73,12 @@ public class GpuDriverTest {
                 throw new AssertionError("on again, full");
             expected.addAll(Arrays.asList("--gpu-only", "cameracaptured"));
             if (!Gpu.serviceOptions(home, true, true).equals(expected)) throw new AssertionError("ISP preview");
+            if (!Gpu.preferTurnip(null, "current", Device.PHONE, true)) throw new AssertionError("unstamped null home");
+            if (!Gpu.preferTurnip(home, "current", Device.PHONE, true)) throw new AssertionError("unstamped soc");
+            Files.write(driver.toPath(), Arrays.asList("system", "old"));
+            if (!Gpu.preferTurnip(home, "current", Device.PHONE, true)) throw new AssertionError("upgrade from old system stamp");
             Files.write(driver.toPath(), Arrays.asList("system", "current"));
+            if (Gpu.preferTurnip(home, "current", Device.PHONE, true)) throw new AssertionError("explicit system overrides soc");
             if (Gpu.preferTurnip(home, "current", Device.MAC)) throw new AssertionError("no log");
             Files.write(log.toPath(), Arrays.asList("reims-vgpu: device lost (rt-device-lost)"));
             if (!Gpu.preferTurnip(home, "current", Device.MAC)) throw new AssertionError("lost GPU");

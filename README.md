@@ -60,6 +60,12 @@ emulation and no hypervisor: a small program, `ikernel`, stands in for Apple's X
   For downloads inside iOS, install **iDroid Assistant** in Android settings
   within iDroid, then share a file from Files to iDroid and confirm in iOS.
   This does not provide TrollStore privileges.
+- **Browse an Android folder in Files (experimental).** Choose *Shared Android folder*
+  in iDroid settings and grant read access to one folder. In the iOS assistant, tap
+  *Connect or refresh Android folder*, then enable *iDroid* in *Files → Browse → … → Edit*.
+  Update the assistant in iDroid settings after upgrading the bundled provider.
+  Refresh from the assistant after changes. Stopping sharing blocks new reads but
+  does not erase copies already downloaded to iOS.
 
 ## How it works
 
@@ -89,7 +95,7 @@ The in-app setup guide checks your device automatically. See
 | **Processor** | arm64 with LSE atomics |
 | **Kernel** | Linux 4.19+ without pointer authentication. With it, Linux 5.13+ or a kernel with PAC key control backported (e.g. Android 5.10 GKI). |
 | **Memory** | 6 GB RAM for iOS, 8 GB recommended. Support for 4 GB is experimental. Enable memory expansion if available. |
-| **Free storage** | 27 GB free (about 23 GB when using an IPSW already on the phone) |
+| **Free storage** | 50 GB free (less when using a local IPSW file) |
 | **GPU** | Optional. Vulkan hardware rendering needs Android 11 or later and a supported GPU. Otherwise iOS draws on the CPU. |
 | **Firmware** | iOS 27.2.1 for iPhone 14, downloaded from Apple's servers during setup (Apple's software, under Apple's license; complying with that license is up to you) |
 
