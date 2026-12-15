@@ -299,6 +299,39 @@ final class Gpu {
     }
 
     /**
+     * The graphics driver Settings chooses for the next boot: the one that
+     * worked last, or a named one. A named driver is tried first and the
+     * others still follow, so a driver that cannot start falls back.
+     */
+    enum DriverPref {
+        AUTO(R.string.settings_gpu_driver_auto, R.string.settings_gpu_driver_auto_detail, null),
+        SYSTEM(R.string.settings_gpu_driver_system, R.string.settings_gpu_driver_system_detail, Driver.SYSTEM),
+        TURNIP(R.string.settings_gpu_driver_turnip, R.string.settings_gpu_driver_turnip_detail, Driver.TURNIP),
+        PANVK(R.string.settings_gpu_driver_panvk, R.string.settings_gpu_driver_panvk_detail, Driver.PANVK);
+
+        private static final String PREF = "gpu_driver";
+        final int label;
+        final int detail;
+        final Driver driver;
+
+        DriverPref(int label, int detail, Driver driver) {
+            this.label = label;
+            this.detail = detail;
+            this.driver = driver;
+        }
+
+        static DriverPref current(Context c) {
+            String saved = c.getSharedPreferences("panel", Context.MODE_PRIVATE).getString(PREF, AUTO.name());
+            try { return valueOf(saved); }
+            catch (IllegalArgumentException e) { return AUTO; }
+        }
+
+        void save(Context c) {
+            c.getSharedPreferences("panel", Context.MODE_PRIVATE).edit().putString(PREF, name()).apply();
+        }
+    }
+
+    /**
      * The drivers to try, in order: the device's own first, then bundled Mesa drivers
      * (Turnip, PanVK); whichever last succeeded with this package and system (or Turnip
      * when macOS lost the system GPU early) goes first.
@@ -308,6 +341,12 @@ final class Gpu {
         available.add(Driver.SYSTEM);
         if (hasDriver(c, Driver.TURNIP)) available.add(Driver.TURNIP);
         if (hasDriver(c, Driver.PANVK)) available.add(Driver.PANVK);
+        DriverPref pref = DriverPref.current(c);
+        if (pref.driver != null && available.contains(pref.driver)) {
+            available.remove(pref.driver);
+            available.add(0, pref.driver);
+            return available;
+        }
         if (home != null) {
             String currentStamp = stamp(c);
             if (available.contains(Driver.TURNIP) && preferTurnip(home, currentStamp, Device.current(c))) {
@@ -340,6 +379,15 @@ final class Gpu {
 
     static boolean carriesTurnip(Context c) {
         return hasDriver(c, Driver.TURNIP);
+    }
+
+    static boolean carriesPanvk(Context c) {
+        return hasDriver(c, Driver.PANVK);
+    }
+
+    /** Whether the package carries a bundled driver to choose from (Turnip, PanVK). */
+    static boolean carriesBundledDriver(Context c) {
+        return hasDriver(c, Driver.TURNIP) || hasDriver(c, Driver.PANVK);
     }
 
     private static List<String> driver(Context c, Driver drv) {
