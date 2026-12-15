@@ -34,24 +34,21 @@ final class GuestFiles {
         if (device == Device.MAC) {
             copy(c, "assets/audio-mac/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
             copy(c, "assets/daemons-mac/", new File(root, "usr/libexec"));
-            daemonJobs(c, root);
+            daemonJobsAndRegistry(c, root);
             timeZone(root, device);
-            registry(c, root);
             return;
         }
         if (!device.ios()) {  // the daemons and the driver are built for iOS
             // fwprep's part of an update all the same: its daemon lists and the cache's code
             // patches for a root an older build prepared (iDroid's own jobs it leaves out there).
-            daemonJobs(c, root);
-            registry(c, root);
+            daemonJobsAndRegistry(c, root);
             return;
         }
         copy(c, "assets/audio/iDroidAudio.driver/", new File(root, "Library/Audio/Plug-Ins/HAL/iDroidAudio.driver"));
         copy(c, "assets/daemons/", new File(root, "usr/libexec"));
-        daemonJobs(c, root);
+        daemonJobsAndRegistry(c, root);
         shallowFramebuffer(root);
         timeZone(root, device);
-        registry(c, root);
         if (enableCamera) camera(c, root);
     }
 
@@ -265,6 +262,32 @@ final class GuestFiles {
             if (!fresh.renameTo(f)) throw new IOException("cannot put " + f + " in place");
         } catch (IOException e) {
             Log.w(TAG, "cannot set the framebuffer's depth", e);
+        }
+    }
+
+    /**
+     * The two fwprep checks that run before every boot, together: the job cache
+     * (launchd.plist) and the IOKit registry (registry.bin and its stamp) are
+     * independent subcommands writing different files, so they run at once instead
+     * of one after the other. Neither depends on the framebuffer or the time zone,
+     * which still run after them.
+     */
+    private static void daemonJobsAndRegistry(Context c, File root) {
+        Thread jobs = new Thread(() -> daemonJobs(c, root));
+        Thread reg = new Thread(() -> registry(c, root));
+        jobs.start();
+        reg.start();
+        try {
+            jobs.join();
+            reg.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            // The checks still have to finish before the boot starts: wait them out.
+            try {
+                jobs.join();
+                reg.join();
+            } catch (InterruptedException ignored) {
+            }
         }
     }
 
