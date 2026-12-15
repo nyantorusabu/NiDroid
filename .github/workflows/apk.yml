@@ -269,15 +269,23 @@ jobs:
         with:
           path: build/ios
           key: ${{ needs.ios-kept.outputs.key }}
-      - uses: actions/download-artifact@v8
+      - name: Prebuilt iOS parts (from run 49492906906)
         if: steps.kept.outputs.cache-hit != 'true'
-        with:
-          name: ios
-          path: build/ios
-          # TEMPORARY (feat/apple-network verification): take the prebuilt parts
-          # from run 49492906906 on opt/round-3, whose inputs hash to the same
-          # key as this branch. Revert once the cache on this branch holds them.
-          run-id: 49492906906
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # TEMPORARY (feat/apple-network verification): download-artifact
+          # cannot see the artifact in another run, so take it straight from
+          # the artifact API. The parts are identical for this key.
+          # Revert with the run-id workaround once the cache on this branch
+          # holds the parts.
+          mkdir -p build/ios
+          curl -sSL -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/artifacts/16855554296/zip" \
+            -o /tmp/ios-parts.zip
+          unzip -o -q /tmp/ios-parts.zip -d build/ios
+          ls -l build/ios
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
