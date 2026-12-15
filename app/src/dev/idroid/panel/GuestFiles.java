@@ -97,6 +97,7 @@ final class GuestFiles {
      * does not have leaves the link as it is.
      */
     private static void timeZone(File root, Device device) {
+        timeZoneDataset(root);
         String zone = java.util.TimeZone.getDefault().getID();
         if (!zone.matches("[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*")) return;
         if (!new File(root, "usr/share/zoneinfo.default/" + zone).isFile()) {
@@ -124,6 +125,49 @@ final class GuestFiles {
             android.system.Os.rename(fresh.getPath(), link.getPath());
         } catch (android.system.ErrnoException e) {
             Log.w(TAG, "cannot set guest time zone at " + link, e);
+        }
+    }
+
+    /**
+     * Seed the installed time-zone dataset tzinit reads first: /var/db/timezone/tz/<version>/
+     * with the zone data and the ICU data, and /var/db/timezone/tz_latest naming it. Without
+     * an installed dataset tzinit falls back to building the system dataset, which fails on
+     * this firmware and stops the boot. The dataset points at the system's own zone and ICU
+     * data, which is what the firmware installs as the current dataset. Idempotent: a
+     * tz_latest already naming a dataset is left alone, and links already pointing at the
+     * right targets are left alone.
+     */
+    private static void timeZoneDataset(File root) {
+        File tzLatest = new File(root, "private/var/db/timezone/tz_latest");
+        try {
+            android.system.Os.readlink(tzLatest.getPath());
+            return; // an installed dataset is already current; leave it alone
+        } catch (android.system.ErrnoException e) {
+            // No current dataset: seed one below.
+        }
+        String version = readSmallText(new File(root, "usr/share/zoneinfo.default/+VERSION"));
+        String schema = readSmallText(new File(root, "usr/share/icu/icutzformat.txt"));
+        if (version == null || schema == null
+                || !version.matches("[0-9]+[a-z]+(\\.[0-9]+)?(\\.[0-9]+)?")
+                || !schema.matches("[0-9]+[lbe]")) {
+            Log.w(TAG, "Guest time zone data has no usable version or ICU schema; dataset not seeded");
+            return;
+        }
+        File dataset = new File(root, "private/var/db/timezone/tz/" + version);
+        dataset.mkdirs();
+        setTimeZoneLink(new File(dataset, "zoneinfo"), "/usr/share/zoneinfo.default");
+        setTimeZoneLink(new File(dataset, "icutz" + schema), "/usr/share/icu");
+        setTimeZoneLink(tzLatest, "/var/db/timezone/tz/" + version);
+    }
+
+    private static String readSmallText(File file) {
+        try (FileInputStream in = new FileInputStream(file)) {
+            byte[] bytes = new byte[64];
+            int n = in.read(bytes);
+            if (n <= 0) return null;
+            return new String(bytes, 0, n, java.nio.charset.StandardCharsets.UTF_8).trim();
+        } catch (IOException e) {
+            return null;
         }
     }
 
