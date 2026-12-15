@@ -90,7 +90,12 @@ jobs:
 
   ios:
     needs: ios-kept
-    if: needs.ios-kept.outputs.hit != 'true'
+    # TEMPORARY (feat/apple-network verification): the iOS parts are prebuilt and
+    # identical for this key (run 49492906906 on opt/round-3, same inputs), and the
+    # macOS runner is not picking the job up, so skip the build and take the
+    # artifact from that run instead (see the download-artifact step below).
+    # Revert this once the cache on this branch holds the parts.
+    if: false
     runs-on: xcode-27
     timeout-minutes: 30
     env:
@@ -266,6 +271,10 @@ jobs:
         with:
           name: ios
           path: build/ios
+          # TEMPORARY (feat/apple-network verification): take the prebuilt parts
+          # from run 49492906906 on opt/round-3, whose inputs hash to the same
+          # key as this branch. Revert once the cache on this branch holds them.
+          run-id: 49492906906
       - uses: actions/cache/save@v6
         if: steps.kept.outputs.cache-hit != 'true'
         with:
