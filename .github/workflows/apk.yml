@@ -316,6 +316,14 @@ jobs:
           path: out/
           if-no-files-found: error
 
+      # The unstripped ikernel, so a crash of a shipped build can still be read: the APK
+      # carries it stripped (scripts/build-apk.sh).
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.NAME }}-symbols
+          path: build/android/ikernel
+          if-no-files-found: error
+
   # Both publishing jobs say build's result themselves: the implicit success() looks at every job
   # before, and ios, skipped where its parts are kept, would skip them too.
   release:
