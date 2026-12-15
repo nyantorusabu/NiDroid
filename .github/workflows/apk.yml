@@ -286,8 +286,13 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
             echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
-          else
+          elif [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
+          else
+            # A build from the repository's own branches becomes the beta or a release:
+            # without the project's key it cannot install over the last one, so failing
+            # here is better than a build signed with a key made for this run.
+            echo "::error::no ANDROID_KEYSTORE secret: without the project's key this build cannot install over the last one"; exit 1
           fi
 
       - name: APK
