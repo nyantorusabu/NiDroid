@@ -90,8 +90,15 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
     lib/arm64-v8a/libreims_vgpu_compile.so $GPU_ASSETS)
   # The Vulkan adapter works with the system driver even in builds without Mesa.
   if [ -f build/gpu/driver/libidroid_vulkan.so ]; then
-    cp build/gpu/driver/*.so "$O/lib/arm64-v8a/"
-    DRIVER_LIBS="$(cd build/gpu/driver && ls *.so | sed 's|^|lib/arm64-v8a/|')"
+    DRIVER_LIBS=""
+    for so in build/gpu/driver/*.so; do
+      name="$(basename "$so")"
+      # A phone whose own driver works never loads Turnip (Adreno only): a package
+      # without it is only for such a phone, like the phone-only package above.
+      if [ -n "$IDROID_APK_NO_TURNIP" ] && [ "$name" = "libvulkan_freedreno.so" ]; then continue; fi
+      cp "$so" "$O/lib/arm64-v8a/"
+      DRIVER_LIBS="$DRIVER_LIBS lib/arm64-v8a/$name"
+    done
     (cd "$O" && zip -q base.apk $DRIVER_LIBS)
   else
     echo "build-apk.sh: no build/gpu/driver: no Vulkan adapter or bundled Mesa driver"
@@ -132,7 +139,14 @@ fi
 # Both the standalone shim and a full driver build carry license notices.
 if [ -f "$O/lib/arm64-v8a/libidroid_vulkan.so" ]; then
   mkdir -p "$O/assets"
-  cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  if [ -n "$IDROID_APK_NO_TURNIP" ]; then
+    # The notices of what is in the package only: drop Turnip's section (from its
+    # header to the shim's), keeping libadrenotools' and the rest.
+    awk '/^== (Mesa|Turnip) /{skip=1} /^== libadrenotools/{skip=0} !skip' \
+      build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  else
+    cat build/gpu/driver/LICENSES.txt >> "$O/assets/NOTICES.txt"
+  fi
   (cd "$O" && zip -q base.apk assets/NOTICES.txt)
 fi
 if [ -f build/camera/ISP.mediacapture ]; then

@@ -34,6 +34,15 @@ on:
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      phone_only:
+        description: 'Phone-only package (leave out the watch and macOS files)'
+        type: boolean
+        default: false
+      no_turnip:
+        description: 'Leave out Mesa Turnip (only for a phone whose own driver works)'
+        type: boolean
+        default: false
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -183,7 +192,7 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**') }}
+          key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'scripts/build-gpu.sh') }}
           restore-keys: gpu-linux-
 
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
@@ -293,6 +302,8 @@ jobs:
       - name: APK
         id: apk
         run: |
+          if [ "${{ inputs.phone_only }}" = "true" ]; then export IDROID_APK_PHONE_ONLY=1; fi
+          if [ "${{ inputs.no_turnip }}" = "true" ]; then export IDROID_APK_NO_TURNIP=1; fi
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
