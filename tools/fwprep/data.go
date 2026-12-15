@@ -483,6 +483,15 @@ func disableDaemons(dir string, watch bool) error {
 	for _, label := range launchdReenabledLabels {
 		delete(disabled, label)
 	}
+	// The experiment's daemons, back on with it: the prune keeps them in the job cache,
+	// and launchd only loads a job that disabled.plist does not name. Without this a root
+	// disabled before the experiment was turned on keeps them disabled, so their MachServices
+	// are never registered and a lookup fails with "No such process".
+	if appleAccountExperimental {
+		for label := range appleAccountLabels {
+			delete(disabled, label)
+		}
+	}
 	for _, label := range disabledLabels(watch) {
 		disabled[label] = true
 	}
