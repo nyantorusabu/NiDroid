@@ -133,19 +133,31 @@ final class GuestFiles {
      * with the zone data and the ICU data, and /var/db/timezone/tz_latest naming it. Without
      * an installed dataset tzinit falls back to building the system dataset, which fails on
      * this firmware and stops the boot. The dataset points at the system's own zone and ICU
-     * data, which is what the firmware installs as the current dataset. Idempotent: a
-     * tz_latest already naming a dataset is left alone, and links already pointing at the
-     * right targets are left alone.
+     * data, which is what the firmware installs as the current dataset.
+     *
+     * What tzinit looks for in a dataset: the zone data as <dataset>/zoneinfo, and the ICU
+     * schema as a file named icutz<schema>.dat inside a directory <dataset>/icutz, where
+     * <schema> is /usr/share/icu/icutzformat.txt. A directory iterator over a missing
+     * icutz/ throws, which stops the boot, so the directory and the file must both be
+     * there; a link named icutz<schema> to the ICU directory is not what it scans.
+     * Idempotent: every piece is checked before it is made, and a tz_latest already
+     * naming a dataset keeps naming it.
      */
     private static void timeZoneDataset(File root) {
-        File tzLatest = new File(root, "private/var/db/timezone/tz_latest");
+        File tzDir = new File(root, "private/var/db/timezone");
+        File tzLatest = new File(tzDir, "tz_latest");
+        String version = null;
         try {
-            android.system.Os.readlink(tzLatest.getPath());
-            return; // an installed dataset is already current; leave it alone
+            String target = android.system.Os.readlink(tzLatest.getPath());
+            if (target != null && target.startsWith("/var/db/timezone/tz/")) {
+                version = target.substring("/var/db/timezone/tz/".length());
+            }
         } catch (android.system.ErrnoException e) {
             // No current dataset: seed one below.
         }
-        String version = readSmallText(new File(root, "usr/share/zoneinfo.default/+VERSION"));
+        if (version == null || version.isEmpty() || version.contains("/")) {
+            version = readSmallText(new File(root, "usr/share/zoneinfo.default/+VERSION"));
+        }
         String schema = readSmallText(new File(root, "usr/share/icu/icutzformat.txt"));
         if (version == null || schema == null
                 || !version.matches("[0-9]+[a-z]+(\\.[0-9]+)?(\\.[0-9]+)?")
@@ -153,11 +165,41 @@ final class GuestFiles {
             Log.w(TAG, "Guest time zone data has no usable version or ICU schema; dataset not seeded");
             return;
         }
-        File dataset = new File(root, "private/var/db/timezone/tz/" + version);
+        File dataset = new File(tzDir, "tz/" + version);
         dataset.mkdirs();
         setTimeZoneLink(new File(dataset, "zoneinfo"), "/usr/share/zoneinfo.default");
-        setTimeZoneLink(new File(dataset, "icutz" + schema), "/usr/share/icu");
+        File icutz = new File(dataset, "icutz");
+        icutz.mkdirs();
+        // The earlier seeding put a link named icutz<schema> to the ICU directory here;
+        // that is not a file tzinit scans, so it goes.
+        removeTimeZoneLink(new File(dataset, "icutz" + schema));
+        String icuData = icuDataFile(root);
+        if (icuData == null) {
+            Log.w(TAG, "Guest ICU data file not found; time-zone dataset incomplete");
+        } else {
+            setTimeZoneLink(new File(icutz, "icutz" + schema + ".dat"), icuData);
+        }
         setTimeZoneLink(tzLatest, "/var/db/timezone/tz/" + version);
+    }
+
+    /** Removes a link, if one is there; a real file or directory is left alone. */
+    private static void removeTimeZoneLink(File link) {
+        try {
+            android.system.Os.readlink(link.getPath());
+        } catch (android.system.ErrnoException e) {
+            return; // no link there
+        }
+        if (!link.delete()) Log.w(TAG, "cannot remove guest time zone link " + link);
+    }
+
+    /** The system's ICU data file, e.g. /usr/share/icu/icudt78l.dat, or null. */
+    private static String icuDataFile(File root) {
+        String[] names = new File(root, "usr/share/icu").list();
+        if (names == null) return null;
+        for (String name : names) {
+            if (name.matches("icudt[0-9]+[lbe]\\.dat")) return "/usr/share/icu/" + name;
+        }
+        return null;
     }
 
     private static String readSmallText(File file) {
