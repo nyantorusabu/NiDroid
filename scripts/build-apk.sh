@@ -32,6 +32,12 @@ if [ -z "$VERSION_CODE" ]; then
   VERSION_CODE="$(git rev-list --count HEAD 2>/dev/null)"
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
 fi
+# A phone-only package (IDROID_APK_PHONE_ONLY=1) leaves out what only another device
+# runs: the watch's and macOS's Metal bundles (app/src/.../Gpu.java picks them only when
+# that device is selected) and the macOS speaker driver and DNS daemon
+# (app/src/.../GuestFiles.java copies them only for a Mac). The universal package stays
+# the default: a phone-only package on a Mac or a watch falls back to CPU drawing with no
+# speaker driver, so it is only for installs that stay on a phone.
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
 "$BT/aapt2" compile --dir app/res -o "$O/res.zip"
 "$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
@@ -68,14 +74,14 @@ if [ -f build/gpu/host/bin/gpu-host ] && { [ -d build/gpu/bundle/reims-graphics.
     cp -R build/gpu/bundle/reims-graphics.bundle "$O/assets/gpu/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu"
   fi
-  # The watch's (build-gpu.sh bundle), where it is built.
-  if [ -d build/gpu/bundle-watch/reims-graphics.bundle ]; then
+  # The watch's (build-gpu.sh bundle), where it is built, unless this is a phone-only package.
+  if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -d build/gpu/bundle-watch/reims-graphics.bundle ]; then
     mkdir -p "$O/assets/gpu-watch"
     cp -R build/gpu/bundle-watch/reims-graphics.bundle "$O/assets/gpu-watch/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu-watch"
   fi
-  # macOS Metal bundle (Contents/MacOS layout), where it is built.
-  if [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; then
+  # macOS Metal bundle (Contents/MacOS layout), where it is built, unless phone-only.
+  if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -d build/gpu/bundle-mac/reims-graphics.bundle ]; then
     mkdir -p "$O/assets/gpu-mac"
     cp -R build/gpu/bundle-mac/reims-graphics.bundle "$O/assets/gpu-mac/"
     GPU_ASSETS="$GPU_ASSETS assets/gpu-mac"
@@ -145,7 +151,7 @@ if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
 else
   echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
 fi
-if [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
+if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
   mkdir -p "$O/assets/audio-mac"
   cp -R build/guest-audio-mac/iDroidAudio.driver "$O/assets/audio-mac/"
   (cd "$O" && zip -q -r base.apk assets/audio-mac)
@@ -162,7 +168,7 @@ for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns b
   fi
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
-if [ -f build/guest-dns/idroid-dns-mac ]; then
+if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -f build/guest-dns/idroid-dns-mac ]; then
   mkdir -p "$O/assets/daemons-mac"
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
   (cd "$O" && zip -q -r base.apk assets/daemons-mac)
