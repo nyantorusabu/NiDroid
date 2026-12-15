@@ -16,10 +16,11 @@
 #
 # The Macs are few and every run waited for one, so what `ios` makes is kept (a cache) under a
 # key of all it is made from: guest/, the scripts that build it, the sources the bundles are made
-# of (the pins, reims-vgpu's patches and gpu/bundle), and this file, which names the Xcode.
-# `ios-kept` looks for it on a Linux runner, and where it is there (most changes touch none of
-# that) `ios` is skipped and `build` takes the kept parts. A new image of the Mac runner (its
-# macOS, its Xcode's build) is only met when one of those files next changes.
+# of (the pins, reims-vgpu's patches and gpu/bundle), and the Xcode it is built with. This file
+# itself is not in the key: an unrelated change to the workflow must not throw the kept parts
+# away, nor break the sharing of the kept parts between branches. `ios-kept` looks for it on a
+# Linux runner, and where it is there (most changes touch none of that) `ios` is skipped and
+# `build` takes the kept parts. A change of Xcode changes the key, and the parts are built again.
 #
 # Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
 # project's key, so a build installs over the last one. Without it (pull requests from forks)
@@ -72,15 +73,19 @@ jobs:
       - uses: actions/checkout@v7
       # git's own list of those files (path, mode, content), so that a renamed source is another
       # key as a changed one is. Not scripts/gpu-sources.sh: a change to it changes no source.
+      # Not this file either: an unrelated change to the workflow must not throw the kept parts
+      # away (the Macs are few) nor break the sharing of the kept parts between branches. Only
+      # the Xcode the parts are built with is in the key, as the versions this file names.
       - id: key
         run: |
           INPUTS=$(git ls-files -s -- guest site/idroid-logo.svg scripts/build-camera.sh \
             scripts/build-audio.sh scripts/build-installer.sh scripts/build-dns.sh \
             scripts/build-location.sh \
-            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle \
-            .github/workflows/apk.yml)
+            scripts/build-gpu.sh gpu/env.sh gpu/sources.lock gpu/patches/reims-vgpu gpu/bundle)
           [ -n "$INPUTS" ]
-          echo "key=ios-$(echo "$INPUTS" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          XCODE=$(grep -oE 'xcode-[0-9]+|Xcode_[0-9]+(\.[0-9]+)*' .github/workflows/apk.yml | sort -u)
+          [ -n "$XCODE" ]
+          echo "key=ios-$(echo "$INPUTS" "$XCODE" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/cache/restore@v6
         id: kept
         with:
