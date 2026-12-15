@@ -321,16 +321,10 @@ uint32_t vnode_type(mode_t m) {
 // Lock-free-across-fork (fsid, inode) -> guest path cache populated by getattrlist so
 // fsgetpath / fsgetpath_ext can resolve in-process NSURL bookmarks back to real paths.
 constexpr size_t kInoCacheSize = 512;
-struct InoPath {
-  uint64_t key = 0;
-  char path[256]{};
-};
-// A listing can fill every slot. Keep its hints apart from paths learned
-// for individual objects, but publish both under the same sequence so a
-// renamed object cannot leave an obsolete hint behind.
 struct InoCacheSlot {
   std::atomic<uint32_t> seq{0};  // even = stable, odd = writing
-  InoPath object, listed;
+  uint64_t key = 0;
+  char path[256]{};
 };
 InoCacheSlot g_ino_cache[kInoCacheSize];
 
@@ -338,21 +332,17 @@ uint64_t ino_key(int32_t fsid, uint64_t ino) {
   return (static_cast<uint64_t>(static_cast<uint32_t>(fsid)) << 48) ^ ino;
 }
 
-void record_inode_path(int32_t fsid, uint64_t ino, const char* guest_path, bool listed = false) {
+void record_inode_path(int32_t fsid, uint64_t ino, const char* guest_path) {
   if (!guest_path || guest_path[0] != '/' || ino <= 2) return;
   size_t len = strlen(guest_path);
-  if (len >= sizeof(InoPath::path)) return;
+  if (len >= sizeof(InoCacheSlot::path)) return;
   uint64_t k = ino_key(fsid, ino);
   InoCacheSlot& s = g_ino_cache[k % kInoCacheSize];
   uint32_t v = s.seq.load(std::memory_order_relaxed);
   if (v & 1) return;  // another thread is writing this slot
   if (!s.seq.compare_exchange_strong(v, v + 1, std::memory_order_acquire)) return;
-  auto remember = [&](InoPath& entry) {
-    entry.key = k;
-    memcpy(entry.path, guest_path, len + 1);
-  };
-  if (!listed || s.object.key == k) remember(s.object);
-  if (listed || s.listed.key == k) remember(s.listed);
+  s.key = k;
+  memcpy(s.path, guest_path, len + 1);
   s.seq.store(v + 2, std::memory_order_release);
 }
 
@@ -806,7 +796,7 @@ Sys do_setattrlist(int held, uint64_t alist, uint64_t buf, uint64_t size, uint64
 // one of them by number afterwards (Foundation replaces a file in place that way, and the
 // Files app's zip of a folder is written that way).
 void note_inode_path(int32_t fsid, uint64_t ino, const char* guest_path) {
-  record_inode_path(fsid, ino, guest_path, true);
+  record_inode_path(fsid, ino, guest_path);
 }
 
 // A last resort for fsgetpath: walk the volume's tree for the inode. The file it is asked
@@ -838,10 +828,8 @@ bool find_inode_at(const char* host_dir, const char* guest_dir, int32_t fsid, ui
       continue;
     struct stat st;
     if (lstat(h, &st) != 0) continue;
+    record_inode_path(fsid, st.st_ino, g);
     if (static_cast<uint64_t>(st.st_ino) == ino) {
-      // A single miss can visit 4096 entries and evict the entire 512-slot
-      // cache, including the rest of a bookmark's path. Keep only the hit.
-      record_inode_path(fsid, st.st_ino, g);
       snprintf(out, cap, "%s", g);
       found = true;
       break;
@@ -894,11 +882,9 @@ bool lookup_inode_path(int32_t fsid, uint64_t ino, char* out, size_t cap) {
   uint64_t k = ino_key(fsid, ino);
   const InoCacheSlot& s = g_ino_cache[k % kInoCacheSize];
   uint32_t v1 = s.seq.load(std::memory_order_acquire);
-  if (v1 & 1) return false;
-  const InoPath& entry = s.object.key == k ? s.object : s.listed;
-  if (entry.key != k) return false;
-  char tmp[sizeof(InoPath::path)];
-  memcpy(tmp, entry.path, sizeof tmp);
+  if ((v1 & 1) || s.key != k) return false;
+  char tmp[sizeof(InoCacheSlot::path)];
+  memcpy(tmp, s.path, sizeof tmp);
   std::atomic_thread_fence(std::memory_order_acquire);
   if (s.seq.load(std::memory_order_relaxed) != v1) return false;
   size_t len = strnlen(tmp, sizeof tmp - 1);
