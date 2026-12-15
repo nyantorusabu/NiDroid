@@ -165,7 +165,9 @@ if [ -f build/guest-audio/iDroidAudio.driver/iDroidAudio ]; then
 else
   echo "build-apk.sh: no build/guest-audio: iOS will have no sound device"
 fi
-if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
+if [ -n "$IDROID_APK_PHONE_ONLY" ]; then
+  echo "build-apk.sh: phone-only: macOS speaker driver left out"
+elif [ -f build/guest-audio-mac/iDroidAudio.driver/Contents/MacOS/iDroidAudio ]; then
   mkdir -p "$O/assets/audio-mac"
   cp -R build/guest-audio-mac/iDroidAudio.driver "$O/assets/audio-mac/"
   (cd "$O" && zip -q -r base.apk assets/audio-mac)
@@ -182,7 +184,9 @@ for daemon in build/guest-installer/idroid-installd build/guest-dns/idroid-dns b
   fi
 done
 (cd "$O" && zip -q -r base.apk assets/daemons)
-if [ -z "$IDROID_APK_PHONE_ONLY" ] && [ -f build/guest-dns/idroid-dns-mac ]; then
+if [ -n "$IDROID_APK_PHONE_ONLY" ]; then
+  echo "build-apk.sh: phone-only: macOS DNS daemon left out"
+elif [ -f build/guest-dns/idroid-dns-mac ]; then
   mkdir -p "$O/assets/daemons-mac"
   cp build/guest-dns/idroid-dns-mac "$O/assets/daemons-mac/idroid-dns"
   (cd "$O" && zip -q -r base.apk assets/daemons-mac)
