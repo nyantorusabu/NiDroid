@@ -195,6 +195,19 @@ jobs:
           key: gpu-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/reims-vgpu/**', 'gpu/patches/metal2vulkan/**', 'scripts/build-gpu.sh') }}
           restore-keys: gpu-linux-
 
+      # The toolchain the GPU library is built with (a dated nightly, named by
+      # reims-vgpu's rust-toolchain.toml) and the Android target it needs: rustup installs
+      # them on a fresh runner, a download of hundreds of megabytes on every run. Kept,
+      # keyed by the same pin as the library's build (gpu/sources.lock). Only main, a tag
+      # and a run by hand keep theirs (below): a pull request reads main's and keeps none
+      # of its own, as one is some hundreds of megabytes and the pull requests' together
+      # would push main's out of the repository's 10 GB of caches.
+      - uses: actions/cache/restore@v6
+        id: rustup
+        with:
+          path: ~/.rustup
+          key: rustup-${{ hashFiles('gpu/sources.lock') }}
+
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
       # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
       # its notices changed.
@@ -274,6 +287,11 @@ jobs:
             work/src/reims-vgpu
             work/src/metal2vulkan
           key: ${{ steps.gpu.outputs.cache-primary-key }}
+      - uses: actions/cache/save@v6
+        if: github.event_name != 'pull_request' && steps.rustup.outputs.cache-hit != 'true'
+        with:
+          path: ~/.rustup
+          key: ${{ steps.rustup.outputs.cache-primary-key }}
 
       - name: Turnip and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
