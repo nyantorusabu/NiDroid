@@ -466,6 +466,37 @@ static uint64_t ask_port(uint32_t id, mig::Kobj kind, uint64_t kobj_data, const 
   return out.ports[0] - 0x4000;
 }
 
+// io_connect_method (2865) on a connection: the structure input the caller stages and the room its
+// output has, and the answer's structure output.
+static int32_t connect_method(uint64_t conn, uint32_t selector, const std::string& in, uint32_t out_cap,
+                              std::string* reply = nullptr) {
+  std::string data;
+  put32(data, selector);
+  put32(data, 0);  // scalar input count
+  put32(data, static_cast<uint32_t>(in.size()));
+  putBytes(data, in.data(), in.size());
+  put64(data, 0);  // ool input address
+  put64(data, 0);  // ool input size
+  put32(data, out_cap);
+  put32(data, 0);  // scalar output count
+  put64(data, 0);  // ool output address
+  put64(data, 0);  // ool output size
+  mig::Request rq{};
+  rq.id = 2865;
+  rq.kobj_data = conn;
+  rq.data = reinterpret_cast<const uint8_t*>(data.data());
+  rq.data_size = static_cast<uint32_t>(data.size());
+  mig::ReplySpec out;
+  if (!iokit::serve(mig::Kobj::kIoConnect, rq, out)) return 0x7fffffff;
+  if (reply && out.payload.size() >= 4) {
+    uint32_t n = 0;
+    memcpy(&n, out.payload.data(), 4);
+    if (out.payload.size() >= 4ull + n)
+      reply->assign(reinterpret_cast<const char*>(out.payload.data()) + 4, n);
+  }
+  return out.ret;
+}
+
 // Threads that look services up and open them all at once, from the process's first call on, which
 // loads the registry: each gets its own iterator and its own connection, to the service it asked for.
 static constexpr int kThreads = 8, kRounds = 4000;
@@ -484,6 +515,82 @@ static void* use_services(void* arg) {
     if (ask_port(2817, mig::Kobj::kIoConnect, conn) != node) ++g_wrong_connection;  // io_connect_get_service
   }
   return nullptr;
+}
+
+// The FairPlay service `adid` provisions against (kernel/fairplay.h): a registry with a platform
+// expert publishes both class spellings, and selector 100, the call the live boot stopped at, is
+// answered with the identity certificate inside the caller's own 144-byte frame.
+static void test_fairplay(const char* root) {
+  char base[path::kMax], dir[path::kMax], file[path::kMax];
+  snprintf(base, sizeof base, "%s-fairplay", root);
+  snprintf(dir, sizeof dir, "%s/System/Library/Caches/idroid", base);
+  std::string mk = std::string("mkdir -p ") + dir;
+  if (system(mk.c_str()) != 0) {
+    expect("a root for the FairPlay services", 0, 1);
+    return;
+  }
+  Val armpe = Val::dictOf({{"name", Val("arm-io")},
+                           {"class", Val("AppleARMPE")},
+                           {"id", Val(3)},
+                           {"chain", Val::arrOf({Val("AppleARMPE"), Val("IOService"), Val("IORegistryEntry")})},
+                           {"planes", Val(1)},
+                           {"props", Val::dictOf({})},
+                           {"children", Val::arrOf({})}});
+  Val rootVal = Val::dictOf({{"name", Val("Root")},
+                             {"class", Val("IORegistryEntry")},
+                             {"chain", Val::arrOf({Val("IORegistryEntry"), Val("OSObject")})},
+                             {"id", Val(1)},
+                             {"planes", Val(3)},
+                             {"props", Val::dictOf({})},
+                             {"children", Val::arrOf({armpe})}});
+  std::string registry = std::string("\xd3\x00\x00\x00", 4);
+  encode(rootVal, true, registry);
+  snprintf(file, sizeof file, "%s/registry.bin", dir);
+  FILE* f = fopen(file, "wb");
+  if (!f) {
+    expect("a registry with a platform expert", 0, 1);
+    return;
+  }
+  fwrite(registry.data(), 1, registry.size(), f);
+  fclose(f);
+
+  pid_t child = fork();
+  if (child == 0) {
+    path::set_root(base);
+    std::string match, type;
+    putCStr(match, "<dict><key>IOProviderClass</key><string>com_apple_driver_FairPlayIOKit</string></dict>");
+    put32(type, 0);
+    const uint64_t node = ask_port(2802, mig::Kobj::kIoIterator,
+                                   ask_port(2804, mig::Kobj::kIoObject, 0, match));
+    if (node == ~0ull) _exit(1);  // the name matched no service
+    const uint64_t conn = ask_port(2862, mig::Kobj::kIoObject, node, type);  // io_service_open_extended
+    if (conn == ~0ull) _exit(2);
+    // adid's frame: its own 32 header bytes, 104 of payload, the payload length, a status.
+    std::string frame(144, '\0');
+    for (size_t i = 0; i < 32; ++i) frame[i] = static_cast<char>(0xa0 + i);
+    std::string reply;
+    if (connect_method(conn, 100, frame, 144, &reply) != 0) _exit(3);
+    if (reply.size() != 144) _exit(4);
+    if (memcmp(reply.data(), frame.data(), 32) != 0) _exit(5);  // the header is the caller's
+    if (u32At(reply, 32) != 0x3150464fu) _exit(6);              // 'OFP1'
+    if (u32At(reply, 136) != 104 || u32At(reply, 140) != 0) _exit(7);
+    // The identity is the same one the plain query answers, the handshake is answered, and a
+    // selector this service does not answer says so instead of failing to open.
+    std::string cert;
+    if (connect_method(conn, 22, std::string(), 104, &cert) != 0) _exit(8);
+    if (cert != reply.substr(32, 104)) _exit(9);
+    if (connect_method(conn, 3, std::string(), 0) != 0) _exit(10);
+    if (connect_method(conn, 40, std::string(32, '\0'), 32) != static_cast<int32_t>(0xe00002c7)) _exit(11);
+    std::string avp;
+    putCStr(avp, "<dict><key>IOProviderClass</key><string>AvpFairPlayDriver</string></dict>");
+    if (ask_port(2802, mig::Kobj::kIoIterator, ask_port(2804, mig::Kobj::kIoObject, 0, avp)) == ~0ull)
+      _exit(12);
+    _exit(0);
+  }
+  int status = 0;
+  const bool ok = child > 0 && waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+  if (!ok && WIFEXITED(status)) printf("      (the FairPlay check stopped at step %d)\n", WEXITSTATUS(status));
+  expect("FairPlay service published, selector 100 answered", ok, 1);
 }
 
 int main() {
@@ -608,6 +715,8 @@ int main() {
   }
 
   // Run before the parent's first IOKit call so these threads race on load().
+  test_fairplay(root);
+
   pthread_t threads[kThreads];
   for (int i = 0; i < kThreads; ++i)
     pthread_create(&threads[i], nullptr, use_services, reinterpret_cast<void*>(static_cast<uintptr_t>(i)));

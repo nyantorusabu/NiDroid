@@ -29,6 +29,7 @@
 
 #include "battery.h"
 #include "commpage.h"
+#include "fairplay.h"
 #include "gpu.h"
 #include "hostlink.h"
 #include "iosurface.h"
@@ -548,14 +549,44 @@ void add_virtual_services() {
     publish(std::move(disk));
   }
 
-  // Metal looks up the guest driver bundle on an IOAcceleratorES service.
-  if (!gpu::present()) return;
   auto str = [](const char* s) {
     Value v;
     v.t = Value::kString;
     v.s = s;
     return v;
   };
+  auto flag = [](bool b) {
+    Value v;
+    v.t = Value::kBool;
+    v.b = b;
+    return v;
+  };
+
+  // FairPlayIOKit: the service `adid` matches while it provisions Anisette data, and opens for the
+  // device identity its last provisioning step needs (kernel/fairplay.h). A live boot of
+  // 2026-12-16 found no service of this name (`IOKit match IOProviderClass=
+  // com_apple_driver_FairPlayIOKit -> 0`) and stopped there. Its two class spellings are both
+  // published: a client that reports `kern.hv_vmm_present` matches the Avp one instead.
+  {
+    size_t count = 0;
+    const fairplay::Service* list = fairplay::services(&count);
+    for (size_t i = 0; i < count; ++i) {
+      Node fp;
+      fp.name = list[i].name;
+      fp.cls = list[i].cls;
+      fp.chain = {list[i].cls, "FairPlayIOKit", "IOService", "IORegistryEntry", "OSObject"};
+      fp.props.dict = {{"IOClass", str(list[i].cls)},
+                       {"IOProviderClass", str("IOResources")},
+                       {"IOMatchCategory", str(list[i].match_category)},
+                       {"IOUserClientClass", str(list[i].user_client)},
+                       {"CFBundleIdentifier", str("com.apple.driver.FairPlayIOKit")},
+                       {"iDroidSoftwareFairPlay", flag(true)}};
+      publish(std::move(fp));
+    }
+  }
+
+  // Metal looks up the guest driver bundle on an IOAcceleratorES service.
+  if (!gpu::present()) return;
   Node n;
   n.name = n.cls = "RgfxAccelerator";
   n.chain = {"RgfxAccelerator", "IOGPU", gpu::kServiceClass, "IOGraphicsAccelerator2",
@@ -3570,6 +3601,33 @@ bool serve(Kobj kind, const Request& rq, ReplySpec& out) {
       } else if (cls == "AppleM2ScalerCSCDriver" && !async) {
         out.ret = scaler::method(selector, inband);
         if (out.ret) return true;
+      } else if (conforms(g_nodes[cn.node], "FairPlayIOKit")) {
+        // `adid`'s provisioning call and the device-identity queries around it (kernel/fairplay.h):
+        // the reply is the caller's own frame, in place, so it is written back where it came from.
+        std::vector<uint8_t> so;
+        const uint32_t cap = ool_addr && ool_out ? static_cast<uint32_t>(ool_out) : inband_out;
+        int32_t r = fairplay::method(selector, inband, cap, so);
+        if (r) {
+          ILOG(kMissing, "FairPlay %s method %u -> %#x", cls.c_str(), selector, r);
+          out.ret = r;
+          return true;
+        }
+        if (ool_addr && ool_out) {
+          if (so.size() > ool_out || (so.size() && !vm::range_in_guest(ool_addr, so.size()))) {
+            out.ret = kIOReturnBadArgument;
+            return true;
+          }
+          if (!so.empty()) memcpy(reinterpret_cast<void*>(ool_addr), so.data(), so.size());
+          ool_written = so.size();
+          inband_out = 0;
+        } else {
+          if (so.size() > inband_out) {
+            out.ret = kIOReturnNoSpace;
+            return true;
+          }
+          obytes.assign(so.begin(), so.end());
+          inband_out = static_cast<uint32_t>(so.size());
+        }
       } else if (cls == "IOSurfaceRoot" && async) {
         // Notification registrations (surface events for this client): accepted, never
         // fired.
